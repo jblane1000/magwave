@@ -5,7 +5,7 @@ It exists because a green test suite is not the same as an evidenced requirement
 fourteen FRs in the gate had no implementation at all until 2026-11-25, and the CLI's own help text
 was the evidence.
 
-Commit this describes: `5a347cc` on `main`.
+Commit this describes: `d3af309` on `main`.
 Method: each requirement was read from `docs/PRD.md`, then matched to a named test or a command I
 ran. Where nothing could be found, the row says so rather than citing something adjacent.
 
@@ -84,19 +84,25 @@ The fixes are in PR #37: a Prerequisites section with the verified package list,
 its Ubuntu package. After them, the same bare-image run installs the README's seven packages and
 `tools/gui_walkthrough.py` prints PASS with `1.6000000000000004e-06` against `1.6e-06`, exit 0.
 
-Status: Satisfied for the fresh-VM leg once #37 merges. The second-person leg is still open, and so
-is the wording question below.
+Status: Satisfied for the fresh-VM leg. PR #37 merged as `3f429c6`, and the leg was re-proven on
+2026-11-29 at `d3af309` in a bare `ubuntu:24.04` container with `git`, `python3`, `pip3` and `cc`
+absent, installing only the README's two package blocks and then `pip install -e ".[gui]"`. With
+no display, `QT_QPA_PLATFORM=offscreen tools/gui_walkthrough.py` printed
+`PASS: Bz solved 1.6000000000000004e-06 vs expected 1.6e-06`, and `magwave report` printed the probe
+row the README promises. The second-person leg is still open: nobody has yet followed the README
+cold without help from someone who knows the answers.
 
 Resolved 2026-11-25: FR-061's acceptance text now reads "import STEP, assign, run, export report" for
 v0.1, with slice planes left to FR-051. The PRD no longer promises a step this release cannot perform.
 
 ## What stands between this page and a v0.1 tag
 
-1. The 9.5 walkthrough. Either a second person or a clean VM follows the README from a fresh clone
-   through import, assign, run and slice, without help from someone who knows the answers. This is a
-   process step, not code.
-2. A real version bump and tag. `pyproject.toml` still reads 0.0.1; tagging it `v0.1.0` is what
-   makes the `publish` job create the release. The smoke tags used to test the workflow have been
-   deleted, so no release exists on the repository today.
+1. The 9.5 second-person leg. Someone who has never seen the repository follows the README from a
+   fresh clone through import, assign, run and export report, without help from someone who knows the
+   answers. The fresh-VM leg is done; this one is a process step, not code.
+2. The release itself: tag `v0.1.0` at the reviewed commit, publish the notes in
+   `docs/RELEASE-NOTES.md` as the release body, and attach the wheel to the release. The version bump
+   is already done: `pyproject.toml`, `src/magwave/__init__.py` and the `docs/BENCHMARKS.md` header
+   all read 0.1.0.
 
 Everything else in section 9 is now evidenced by a test or a run.

@@ -6,19 +6,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-### Added
+## [0.1.0] - 2026-11-29
 
-- **Engine pre-flight via `magwave run --dry-run` (FR-060, #41)**: added `--dry-run` to `magwave run` to validate a case against the selected engine (`engine.validate(case)`) without building a mesh, solving, checking results paths, or writing `.results.json`/`.results.csv` artefacts (`0` if accepted, `2` if refused); updated `magwave validate` output to state `(schema: magwave.case/2; structural only — no engine checked)` while keeping `--json` unchanged, and updated `validate --engine` refusal to direct callers to `magwave run CASE --engine ID --dry-run`.
-
-### Fixed
-
-- **Refuse off-axis `permeable` bodies in Tier 1 (`E_UNSUPPORTED_OFF_AXIS_PERMEABLE`)**: `Fem2dEngine.validate()` now rejects any `permeable` component with `hypot(x, y) > 1e-12` before solving or writing results artefacts, rather than silently revolving it into an off-axis torus in axisymmetric `A_phi`.
-- **Remove tautological 8-sector axisymmetry check in `maxwell_force`**: removed the dead `mean(cos(phis))` / `mean(sin(phis))` assertion and updated the `magwave.fem2d.force` docstring and `ForceResult.notes` so they no longer claim a numerical 8-sector check. `F_x = F_y = 0` hold identically because the transverse components of `T.n` carry `cos(phi)`/`sin(phi)` and integrate to zero over the azimuth; the azimuthally summed radial traction is not a force component and is non-zero on every shipped case (`|F_r|/|F_z|` in `0.360`-`1.055`), so no tolerance gate is applied to it and the notes report it as a diagnostic only.
-- **Surface `E_PROBE_OUTSIDE_DOMAIN` from `Fem2dEngine.validate()`**: `validate()` now extends `problems` with the `probe_problems` returned by `_mesh_parameters(case)` before the accuracy gate rather than discarding them, so validate-only callers and `solve()` enforce identical domain bounds.
-
-## [0.1.0] - 2026-11-25
-
-First published release. Tier 0 analytic solver, Tier 1 axisymmetric finite-element solver with
+First release. Tier 0 analytic solver, Tier 1 axisymmetric finite-element solver with
 nonlinear steel and permanent-magnet demagnetization, forces, mesh-density control, the desktop GUI,
 CAD import, the full CLI, and a benchmark corpus of 27 analytic cases. The PRD section 9 gate is
 evidenced requirement by requirement in `docs/FR-COVERAGE.md`.
@@ -26,9 +16,13 @@ evidenced requirement by requirement in `docs/FR-COVERAGE.md`.
 ### Fixed
 
 - **Truthful GUI dependency diagnosis (`magwave.gui.require_gui`, FR-061)**: split `MissingGuiError` messages between a genuinely absent `[gui]` extra (`ModuleNotFoundError`) and a missing OS shared library (`ImportError` naming a `.so` file such as `libGL.so.1` or `libglib-2.0.so.0`), preserving the original error as `__cause__`, forwarding the diagnosis through `magwave gui`, and documenting Ubuntu 24.04 base and Qt 6 prerequisites in `README.md`.
+- **Refuse off-axis `permeable` bodies in Tier 1 (`E_UNSUPPORTED_OFF_AXIS_PERMEABLE`)**: `Fem2dEngine.validate()` now rejects any `permeable` component with `hypot(x, y) > 1e-12` before solving or writing results artefacts, rather than silently revolving it into an off-axis torus in axisymmetric `A_phi`.
+- **Remove tautological 8-sector axisymmetry check in `maxwell_force`**: removed the dead `mean(cos(phis))` / `mean(sin(phis))` assertion and updated the `magwave.fem2d.force` docstring and `ForceResult.notes` so they no longer claim a numerical 8-sector check. `F_x = F_y = 0` hold identically because the transverse components of `T.n` carry `cos(phi)`/`sin(phi)` and integrate to zero over the azimuth; the azimuthally summed radial traction is not a force component and is non-zero on every shipped case (`|F_r|/|F_z|` in `0.360`-`1.055`), so no tolerance gate is applied to it and the notes report it as a diagnostic only.
+- **Surface `E_PROBE_OUTSIDE_DOMAIN` from `Fem2dEngine.validate()`**: `validate()` now extends `problems` with the `probe_problems` returned by `_mesh_parameters(case)` before the accuracy gate rather than discarding them, so validate-only callers and `solve()` enforce identical domain bounds.
 
 ### Added
 
+- **Engine pre-flight via `magwave run --dry-run` (FR-060, #41)**: added `--dry-run` to `magwave run` to validate a case against the selected engine (`engine.validate(case)`) without building a mesh, solving, checking results paths, or writing `.results.json`/`.results.csv` artefacts (`0` if accepted, `2` if refused); updated `magwave validate` output to state `(schema: magwave.case/2; structural only — no engine checked)` while keeping `--json` unchanged, and updated `validate --engine` refusal to direct callers to `magwave run CASE --engine ID --dry-run`.
 - **Headless CLI commands `validate`, `run`, and `export` (FR-060, FR-002, FR-050)**:
   - `magwave validate CASE.json [--json PATH]` performs multi-error structural validation of
     `magwave.case/2` documents (schema, required/unknown keys, units/frame declarations, component
@@ -108,6 +102,12 @@ evidenced requirement by requirement in `docs/FR-COVERAGE.md`.
   attached to `Result` and surfaced in `magwave report` and `--max-iterations` (`E_NOT_CONVERGED`),
   plus external Elmer `MagnetoDynamics2D` nonlinear cross-comparison (`tools/elmer_permeable.py`,
   `0.0665 %` agreement at `1.0 A`).
+
+### Changed
+
+- **FR-061 v0.1 acceptance text stops at "export report"**: the desktop GUI requirement now reads
+  "import → assign → run → export report" for v0.1; slice planes, iso-surfaces and streamlines remain
+  FR-051 and are not in v0.1.
 
 ## [0.0.1] — 2026-11-17
 
