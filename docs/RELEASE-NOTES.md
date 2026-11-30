@@ -21,7 +21,8 @@ Every gate was green at the tagged commit:
 ## Security audit
 
 The sealed `hermes-security` assessment of this repository covers revision `24ac120`. It is partial
-as published: 74 of 74 files read, 9 of the 10 OWASP Top 10 categories closed, 19 gaps recorded, and
+as published: 74 of 74 review units read (the tree holds 143 files), 9 of the 10 OWASP Top 10
+categories closed, 19 gaps recorded, and
 12 findings (1 medium, 11 low; no critical or high). The off-axis and probe-domain refusals in the
 following commit (the medium finding and two low ones) are its fixes; the run pre-flight added after
 the audit is not itself audited. A fresh scan of this tree is queued and will be published when it
