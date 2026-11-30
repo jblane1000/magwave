@@ -13,10 +13,19 @@ Every gate was green at the tagged commit:
 - `python -m magwave bench` passes 27 of 27 cases.
 - `ruff check .` and `ruff format --check .` report nothing.
 - `tools/check_licence_boundary.py` reports no GPL linkage.
-- `tools/adr_check_map.py` reports the ADR enforcement map complete.
+- `tools/adr_check_map.py` reports 0 dangling ADR links (26 of 91 constraints are machine-enforced; the other 65 rely on prose alone).
 - `tools/render_benchmarks.py --check` reports no drift against `docs/BENCHMARKS.md`.
 
 `docs/FR-COVERAGE.md` in the repository holds the per-requirement evidence for PRD section 9.
+
+## Security audit
+
+The sealed `hermes-security` assessment of this repository covers revision `24ac120`. It is partial
+as published: 74 of 74 files read, 9 of the 10 OWASP Top 10 categories closed, 19 gaps recorded, and
+12 findings (1 medium, 11 low; no critical or high). The off-axis and probe-domain refusals in the
+following commit (the medium finding and two low ones) are its fixes; the run pre-flight added after
+the audit is not itself audited. A fresh scan of this tree is queued and will be published when it
+completes.
 
 ## Known limitations in v0.1.0
 
