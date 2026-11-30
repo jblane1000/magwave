@@ -25,6 +25,20 @@ DEFECT_KINDS: tuple[str, ...] = (
     "defeature_failed",
     "defeature_invalid",
 )
+DEFECT_BLOCKING_KINDS: frozenset[str] = frozenset(
+    {
+        "skipped_body",  # geometry dropped
+        "open_shell",  # surface is not a solid
+        "imported_as_shell",  # solid imported as shell
+        "interference",  # bodies overlap
+        "merged_body",  # bodies fused into one
+        "non_manifold_edge",  # topology broken
+    }
+)
+DEFECT_ADVISORY_KINDS: frozenset[str] = frozenset(DEFECT_KINDS) - DEFECT_BLOCKING_KINDS
+assert set(DEFECT_KINDS) >= DEFECT_BLOCKING_KINDS
+assert not (DEFECT_BLOCKING_KINDS & DEFECT_ADVISORY_KINDS)
+assert set(DEFECT_KINDS) == DEFECT_BLOCKING_KINDS | DEFECT_ADVISORY_KINDS
 
 
 def _check_int(value: Any, name: str) -> int:

@@ -314,7 +314,7 @@ class Fem2dEngine:
         self._magnet_curves: dict[str, DemagCurve] = (
             dict(magnet_curves) if magnet_curves is not None else {}
         )
-        self._version = f"{__version__}+m5.4c"
+        self._version = f"{__version__}+m5.4d"
 
     @property
     def certified_accuracy(self) -> float:

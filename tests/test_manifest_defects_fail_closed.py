@@ -236,8 +236,9 @@ def test_allow_cad_defects_is_refused_where_it_does_not_apply(tmp_path: Path) ->
     case_path = _write(tmp_path, _case_doc(None), "plain")
     for argv in (
         ["validate", str(case_path)],
-        ["export", str(case_path), "--points", "0,0,0.5"],
         ["bench"],
+        ["import", str(case_path)],
+        ["gui", str(case_path)],
     ):
         with pytest.raises(SystemExit):
             main([*argv, "--allow-cad-defects"])

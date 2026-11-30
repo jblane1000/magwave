@@ -15,7 +15,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
-- **Manifest defects fail closed in `magwave validate` and CLI consumers**: `magwave validate` now reports one error per defect at `case.manifest.defects[i]`, and `run`, `solve`, `report`, `converge`, and `gui` exit `1` before solving when a manifest carries defects unless overridden with `--allow-cad-defects` (not available on `gui`).
+- **Manifest defects fail closed in `magwave validate` and CLI consumers**: `magwave validate` reports each blocking defect as an error at `case.manifest.defects[i]` and each advisory defect in the new `warnings` list, and `run`, `solve`, `report`, `converge`, and `export` exit `1` before solving when a manifest carries blocking defects unless overridden with `--allow-cad-defects` (`gui` refuses unconditionally).
+- **CAD defect severities are split (`DEFECT_BLOCKING_KINDS`, `DEFECT_ADVISORY_KINDS`)**: blocking kinds still refuse, advisory kinds (`unnamed_body`, `defeature_failed`, `defeature_invalid`) are recorded as warnings and no longer block a solve; `validate` reports them in `warnings` instead of `errors`.
+- **`magwave export` gated with `--allow-cad-defects`**: `magwave export` is gated like the other sample-writing verbs, with `--allow-cad-defects` and the same attestation stamping.
+- **`Fem2dEngine` engine version moved to `+m5.4d`**: bumped for the semantic change in the linear solve refusal.
 
 ### Fixed
 

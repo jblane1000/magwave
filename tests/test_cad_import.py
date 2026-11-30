@@ -265,15 +265,17 @@ def test_unassigned_manifest_blocks_solve_in_harness_and_cli(
     assert "unassigned bodies" in capsys.readouterr().err.lower()
 
     # Once all bodies are assigned, the unassigned-bodies gate stops blocking. Because
-    # _sample_manifest records an unnamed_body defect, solving fails closed with exit 1
-    # until --allow-cad-defects is passed; with that override, a permeable_solid body
-    # still cannot be modelled by Tier 0 (FR-041, M5.2) and is refused with exit 2.
+    # _sample_manifest records an unnamed_body defect, which is advisory, the solve is not
+    # blocked after role assignment; a permeable_solid body still cannot be modelled by
+    # Tier 0 (FR-041, M5.2) and exits 2 with E_UNSUPPORTED_PERMEABLE with or without
+    # --allow-cad-defects.
     assign(blocked_manifest, {"magnet": "permanent_magnet", 1: "permeable_solid"})
     case_path.write_text(blocked_case.to_json(), encoding="utf-8")
-    assert main(["solve", str(case_path), "--points", "0,0,0.5"]) == 1
-    defect_refusal = capsys.readouterr()
-    assert "carries 1 CAD import defect" in defect_refusal.err
-    assert defect_refusal.out.strip() == ""
+    assert main(["solve", str(case_path), "--points", "0,0,0.5"]) == 2
+    plain_refusal = capsys.readouterr()
+    assert "unassigned bodies" not in plain_refusal.err.lower()
+    assert "E_UNSUPPORTED_PERMEABLE" in plain_refusal.err
+    assert plain_refusal.out.strip() == ""
 
     assert main(["solve", str(case_path), "--points", "0,0,0.5", "--allow-cad-defects"]) == 2
     refusal = capsys.readouterr()
@@ -281,9 +283,11 @@ def test_unassigned_manifest_blocks_solve_in_harness_and_cli(
     assert "E_UNSUPPORTED_PERMEABLE" in refusal.err
     assert refusal.out.strip() == ""
 
-    # With no permeable body in the manifest, assignment + --allow-cad-defects unblocks solve.
+    # With no permeable body in the manifest, assignment unblocks solve (plain and flagged).
     assign(blocked_manifest, {"magnet": "permanent_magnet", 1: "air"})
     case_path.write_text(blocked_case.to_json(), encoding="utf-8")
+    assert main(["solve", str(case_path), "--points", "0,0,0.5"]) == 0
+    _ = capsys.readouterr()
     assert main(["solve", str(case_path), "--points", "0,0,0.5", "--allow-cad-defects"]) == 0
     _ = capsys.readouterr()
 

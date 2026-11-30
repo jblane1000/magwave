@@ -23,6 +23,8 @@ from .defeature import (
 )
 from .defeature import defeature as defeature_shape
 from .manifest import (
+    DEFECT_ADVISORY_KINDS,
+    DEFECT_BLOCKING_KINDS,
     DEFECT_KINDS,
     SOURCES,
     Body,
@@ -107,6 +109,8 @@ def import_cad(
 
 
 __all__ = [
+    "DEFECT_ADVISORY_KINDS",
+    "DEFECT_BLOCKING_KINDS",
     "DEFECT_KINDS",
     "IGES_FORMATS",
     "MESH_FORMATS",
