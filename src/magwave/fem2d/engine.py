@@ -13,8 +13,10 @@ if TYPE_CHECKING:
     from .force import ForceResult
 
 from .. import __version__
+from ..cad.roles import describe_defect
 from ..cases import Case, Coil, Dipole, Magnet, Permeable, UniformField
 from ..engines.base import (
+    E_CAD_MANIFEST_DEFECTS,
     Capabilities,
     ConvergenceInfo,
     EngineError,
@@ -47,7 +49,7 @@ from .nonlinear import (
     count_interface_nodes,
     solve_axisymmetric_nonlinear,
 )
-from .solve import SolveReport, dirichlet_nodes, solve_axisymmetric
+from .solve import SolveError, SolveReport, dirichlet_nodes, solve_axisymmetric
 
 ENGINE_ID = "fem2d"
 RUNG = "Tier 1"
@@ -312,7 +314,7 @@ class Fem2dEngine:
         self._magnet_curves: dict[str, DemagCurve] = (
             dict(magnet_curves) if magnet_curves is not None else {}
         )
-        self._version = f"{__version__}+m5.4c"
+        self._version = f"{__version__}+m5.4d"
 
     @property
     def certified_accuracy(self) -> float:
@@ -615,6 +617,14 @@ class Fem2dEngine:
                             "error",
                         )
                     )
+            for defect in case.manifest.defects:
+                problems.append(
+                    Problem(
+                        E_CAD_MANIFEST_DEFECTS,
+                        f"{case.name}: CAD manifest defect: {describe_defect(case.manifest, defect)}",
+                        "warning",
+                    )
+                )
 
         # 3. Probe domain bounds and mesh node budget before accuracy gate
         # (only when otherwise solvable).
@@ -1121,6 +1131,11 @@ class Fem2dEngine:
             a_phi, report = solve_axisymmetric(
                 mesh, load, nu=nu, constrained=constrained, values=values
             )
+            if not np.all(np.isfinite(a_phi)) or not math.isfinite(report.relative_residual):
+                raise SolveError(
+                    "linear solve produced a non-finite solution or relative residual; "
+                    "nothing was reported as converged"
+                )
             if material_notes or uniform is not None:
                 method_parts = [
                     "axisymmetric A_phi FEM, linear triangles, centroid quadrature",

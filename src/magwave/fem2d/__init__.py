@@ -44,7 +44,7 @@ from .nonlinear import (
     count_interface_nodes,
     solve_axisymmetric_nonlinear,
 )
-from .solve import SolveReport, dirichlet_nodes, solve_axisymmetric
+from .solve import SolveError, SolveReport, dirichlet_nodes, solve_axisymmetric
 
 __all__ = [
     "DEFAULT_MAX_NODES",
@@ -69,6 +69,7 @@ __all__ = [
     "MeshBudgetError",
     "MeshStats",
     "NonlinearConvergenceError",
+    "SolveError",
     "SolveReport",
     "assemble_nonlinear_system",
     "check_rectangular_mesh_budget",

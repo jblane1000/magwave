@@ -43,6 +43,7 @@ Implemented:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -196,6 +197,14 @@ def build_parser() -> argparse.ArgumentParser:
             "or writing artefacts"
         ),
     )
+    parser.add_argument(
+        "--allow-cad-defects",
+        action="store_true",
+        help=(
+            "run/solve/report/converge/export: run a case whose CAD import manifest records "
+            "defects (stamps the defects into the results artefacts)"
+        ),
+    )
     return parser
 
 
@@ -283,6 +292,8 @@ def _write_solve_results(
     capabilities,
     samples,
     results_dir: str | None,
+    *,
+    allow_cad_defects: bool = False,
 ) -> None:
     """Write ``.results.json`` and ``.results.csv`` and announce both paths on stderr."""
     from .results import results_paths, write_results
@@ -294,6 +305,7 @@ def _write_solve_results(
             capabilities,
             samples,
             results_dir=results_dir,
+            allow_cad_defects=allow_cad_defects,
         )
     except OSError as exc:
         target = results_dir if results_dir is not None else str(results_paths(case_path, None)[0])
@@ -429,6 +441,58 @@ def _load_case_for_cli(case_path: str, command: str):
     return case
 
 
+def _refuse_manifest_defects(case, command: str, allow: bool) -> int | None:
+    """Refuse (exit 1) a case whose manifest records blocking CAD import defects; None when clear."""
+    if case.manifest is None or not case.manifest.defects:
+        return None
+    from .cad.manifest import DEFECT_BLOCKING_KINDS
+    from .cad.roles import describe_defect
+
+    blocking = [defect for defect in case.manifest.defects if defect.kind in DEFECT_BLOCKING_KINDS]
+    advisory = [
+        defect for defect in case.manifest.defects if defect.kind not in DEFECT_BLOCKING_KINDS
+    ]
+    if not blocking:
+        return None
+    if not allow:
+        n = len(blocking)
+        suffix = "" if n == 1 else "s"
+        listing = ", ".join(describe_defect(case.manifest, defect) for defect in blocking)
+        print(
+            f"magwave {command}: case '{case.name}' carries {n} CAD import defect{suffix}: "
+            f"{listing}. Nothing was solved. --allow-cad-defects overrides.",
+            file=sys.stderr,
+        )
+        if advisory:
+            print(
+                f"magwave {command}: {len(advisory)} advisory CAD note(s) also recorded; "
+                "see the artefacts.",
+                file=sys.stderr,
+            )
+        return 1
+    for defect in blocking:
+        print(
+            f"magwave {command}: allowed CAD defect: {describe_defect(case.manifest, defect)}",
+            file=sys.stderr,
+        )
+    return None
+
+
+def _case_for_engine(case, allow_cad_defects: bool):
+    """Strip already-acknowledged blocking manifest defects from the engine copy when overridden."""
+    if allow_cad_defects and case.manifest is not None and case.manifest.defects:
+        from dataclasses import replace
+
+        from .cad.manifest import DEFECT_BLOCKING_KINDS
+
+        advisory = [
+            defect for defect in case.manifest.defects if defect.kind not in DEFECT_BLOCKING_KINDS
+        ]
+        if len(advisory) != len(case.manifest.defects):
+            return replace(case, manifest=replace(case.manifest, defects=advisory))
+    return case
+
+
 # --------------------------------------------------------------------------------------
 # solve
 # --------------------------------------------------------------------------------------
@@ -478,24 +542,49 @@ def parse_points(spec: str) -> np.ndarray:
     )
 
 
-def _format_csv(points: np.ndarray, field: np.ndarray, magnitude: np.ndarray, engine) -> str:
+def _format_csv(
+    points: np.ndarray,
+    field: np.ndarray,
+    magnitude: np.ndarray,
+    engine,
+    *,
+    case=None,
+    allow_cad_defects: bool = False,
+) -> str:
     capabilities = engine.capabilities()
     lines = [
         "# magwave field samples",
         f"# engine: {capabilities.engine_id} {capabilities.engine_version}",
         f"# rung: {capabilities.rung}",
         "# units: position m, B T",
-        "x_m,y_m,z_m,Bx_T,By_T,Bz_T,Bmag_T",
     ]
+    if (
+        allow_cad_defects
+        and case is not None
+        and case.manifest is not None
+        and case.manifest.defects
+    ):
+        lines.append(
+            f"# cad defects: {len(case.manifest.defects)} (allowed by --allow-cad-defects)"
+        )
+    lines.append("x_m,y_m,z_m,Bx_T,By_T,Bz_T,Bmag_T")
     for point, vector, size in zip(points, field, magnitude, strict=True):
         values = [*point.tolist(), *vector.tolist(), float(size)]
         lines.append(",".join(repr(float(value)) for value in values))
     return "\n".join(lines) + "\n"
 
 
-def _format_json(points: np.ndarray, field: np.ndarray, magnitude: np.ndarray, engine) -> str:
+def _format_json(
+    points: np.ndarray,
+    field: np.ndarray,
+    magnitude: np.ndarray,
+    engine,
+    *,
+    case=None,
+    allow_cad_defects: bool = False,
+) -> str:
     capabilities = engine.capabilities()
-    payload = {
+    payload: dict[str, object] = {
         "schema": SAMPLES_SCHEMA,
         "engine": {
             "id": capabilities.engine_id,
@@ -508,6 +597,19 @@ def _format_json(points: np.ndarray, field: np.ndarray, magnitude: np.ndarray, e
             for point, vector, size in zip(points, field, magnitude, strict=True)
         ],
     }
+    if (
+        allow_cad_defects
+        and case is not None
+        and case.manifest is not None
+        and case.manifest.defects
+    ):
+        attested = case.manifest.import_digest is not None
+        payload["manifest"] = {
+            "attestation": "defects_allowed_by_cli",
+            "attested": attested,
+            "defects": [defect.to_dict() for defect in case.manifest.defects],
+        }
+        payload["manifest_attested"] = attested
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
@@ -517,6 +619,7 @@ def _run_solve(
     output_format: str,
     *,
     results_dir: str | None = None,
+    allow_cad_defects: bool = False,
 ) -> int:
     from .cases import Case, CaseError
     from .engines.base import Sample, errors_in
@@ -535,8 +638,13 @@ def _run_solve(
         except UnassignedBodiesError as exc:
             print(f"magwave solve: {exc}", file=sys.stderr)
             return 2
+    refused = _refuse_manifest_defects(case, "solve", allow=allow_cad_defects)
+    if refused is not None:
+        return refused
+
+    engine_case = _case_for_engine(case, allow_cad_defects)
     engine = MagpylibEngine()
-    problems = engine.validate(case)
+    problems = engine.validate(engine_case)
     errors = errors_in(problems)
     if errors:
         capabilities = engine.capabilities()
@@ -549,9 +657,15 @@ def _run_solve(
             print(f"  {problem}", file=sys.stderr)
         return 2
     _validate_results_paths(case_path, results_dir)
+    if case.manifest is not None and case.manifest.import_digest is None:
+        print(
+            f"magwave solve: case '{case.name}': manifest is unattested (no import digest); "
+            "results carry manifest_attested: false",
+            file=sys.stderr,
+        )
     for problem in problems:
         print(f"magwave solve: {problem}", file=sys.stderr)
-    field = engine.sample(case, points)
+    field = engine.sample(engine_case, points)
     magnitude = field_magnitude(field)
     samples = tuple(
         Sample(
@@ -563,7 +677,14 @@ def _run_solve(
         )
         for pt, vec in zip(points, field, strict=True)
     )
-    _write_solve_results(case_path, case, engine.capabilities(), samples, results_dir)
+    _write_solve_results(
+        case_path,
+        case,
+        engine.capabilities(),
+        samples,
+        results_dir,
+        allow_cad_defects=allow_cad_defects,
+    )
     formatter = _format_csv if output_format == "csv" else _format_json
     sys.stdout.write(formatter(points, field, magnitude, engine))
     return 0
@@ -575,23 +696,35 @@ def _run_solve_fem2d(
     element_size: float | None = None,
     max_iterations: int | None = None,
     results_dir: str | None = None,
+    allow_cad_defects: bool = False,
 ) -> int:
     case = _load_case_for_cli(case_path, "solve")
     if case is None:
         return 2
+    refused = _refuse_manifest_defects(case, "solve", allow=allow_cad_defects)
+    if refused is not None:
+        return refused
     _validate_results_paths(case_path, results_dir)
-    material_model = _detect_fem2d_material_model(case)
-    effective_size = _resolve_element_size(case, element_size)
+    engine_case = _case_for_engine(case, allow_cad_defects)
+    material_model = _detect_fem2d_material_model(engine_case)
+    effective_size = _resolve_element_size(engine_case, element_size)
     engine = _make_engine(
         "fem2d",
         element_size=effective_size,
         max_iterations=max_iterations,
         material_model=material_model,
     )
-    result = engine.solve(case)
+    result = engine.solve(engine_case)
     for problem in result.problems:
         print(f"magwave solve: {problem}", file=sys.stderr)
-    _write_solve_results(case_path, case, engine.capabilities(), result.samples, results_dir)
+    _write_solve_results(
+        case_path,
+        case,
+        engine.capabilities(),
+        result.samples,
+        results_dir,
+        allow_cad_defects=allow_cad_defects,
+    )
     for index, (probe, sample) in enumerate(zip(case.probes, result.samples, strict=True)):
         point_text = ", ".join(repr(float(coord)) for coord in probe.point)
         value = float(result.value(index, probe.component))
@@ -616,6 +749,7 @@ def _run_report(
     *,
     element_size: float | None = None,
     max_iterations: int | None = None,
+    allow_cad_defects: bool = False,
 ) -> int:
     from .cases import CaseError
     from .report import render_report
@@ -623,11 +757,15 @@ def _run_report(
     case = _load_case_for_cli(case_path, "report")
     if case is None:
         return 1
+    refused = _refuse_manifest_defects(case, "report", allow=allow_cad_defects)
+    if refused is not None:
+        return refused
+    engine_case = _case_for_engine(case, allow_cad_defects)
     material_model = "linear"
     effective_size: float | None = None
     if engine_name == "fem2d":
-        material_model = _detect_fem2d_material_model(case)
-        effective_size = _resolve_element_size(case, element_size)
+        material_model = _detect_fem2d_material_model(engine_case)
+        effective_size = _resolve_element_size(engine_case, element_size)
     engine = _make_engine(
         engine_name,
         element_size=effective_size,
@@ -635,7 +773,7 @@ def _run_report(
         material_model=material_model,
     )
     try:
-        markdown = render_report(case, engine, case_file=case_path)
+        markdown = render_report(engine_case, engine, case_file=case_path)
     except CaseError as exc:
         print(f"magwave report: {_one_line(exc)}", file=sys.stderr)
         return 1
@@ -661,6 +799,7 @@ def _run_converge(
     element_size: float | None = None,
     max_iterations: int | None = None,
     json_path: str | None = None,
+    allow_cad_defects: bool = False,
 ) -> int:
     from .converge import (
         ConvergenceRung,
@@ -675,15 +814,23 @@ def _run_converge(
     case = _load_case_for_cli(case_path, "converge")
     if case is None:
         return 1
+    refused = _refuse_manifest_defects(case, "converge", allow=allow_cad_defects)
+    if refused is not None:
+        return refused
+    engine_case = _case_for_engine(case, allow_cad_defects)
     if sizes is None:
         base_h = (
             element_size
             if element_size is not None
-            else (case.mesh.element_size if case.mesh is not None else default_element_size(case))
+            else (
+                engine_case.mesh.element_size
+                if engine_case.mesh is not None
+                else default_element_size(engine_case)
+            )
         )
         sizes = (4.0 * base_h, 2.0 * base_h, base_h)
 
-    material_model = _detect_fem2d_material_model(case)
+    material_model = _detect_fem2d_material_model(engine_case)
     engines = [
         _make_engine(
             "fem2d",
@@ -694,12 +841,12 @@ def _run_converge(
         for size in sizes
     ]
     for engine in engines:
-        raise_on_errors(engine.capabilities().engine_id, engine.validate(case))
+        raise_on_errors(engine.capabilities().engine_id, engine.validate(engine_case))
 
     rungs: list[ConvergenceRung] = []
     probe_headers: tuple[str, ...] | None = None
     for size, engine in zip(sizes, engines, strict=True):
-        result = engine.solve(case)
+        result = engine.solve(engine_case)
         conv = result.convergence
         if conv is None:  # pragma: no cover - Fem2dEngine always populates convergence
             print("magwave converge: engine did not return mesh statistics", file=sys.stderr)
@@ -748,6 +895,13 @@ def _run_gui(case_path: str | None) -> int:
     except MissingGuiError as exc:
         print(exc, file=sys.stderr)
         return 1
+    if case_path is not None:
+        case = _load_case_for_cli(case_path, "gui")
+        if case is None:
+            return 1
+        refused = _refuse_manifest_defects(case, "gui", allow=False)
+        if refused is not None:
+            return refused
     return launch_gui(case_path)
 
 
@@ -836,6 +990,11 @@ def _run_import(
             print(f"magwave import: {_one_line(exc)}", file=sys.stderr)
             return 1
 
+    from .cad.manifest import stamp_import_digest
+
+    source_sha256 = hashlib.sha256(Path(cad_path).read_bytes()).hexdigest()
+    stamp_import_digest(manifest, source_sha256)
+
     print(_format_manifest_summary(manifest))
 
     if json_path is not None:
@@ -872,18 +1031,23 @@ def _run_run(
     max_iterations: int | None = None,
     results_dir: str | None = None,
     dry_run: bool = False,
+    allow_cad_defects: bool = False,
 ) -> int:
     from .engines.base import EngineError, errors_in
 
     case = _load_case_for_cli(case_path, "run")
     if case is None:
         return 1
+    refused = _refuse_manifest_defects(case, "run", allow=allow_cad_defects)
+    if refused is not None:
+        return refused
 
+    engine_case = _case_for_engine(case, allow_cad_defects)
     material_model = "linear"
     effective_size: float | None = None
     if engine_name == "fem2d":
-        material_model = _detect_fem2d_material_model(case)
-        effective_size = _resolve_element_size(case, element_size)
+        material_model = _detect_fem2d_material_model(engine_case)
+        effective_size = _resolve_element_size(engine_case, element_size)
 
     engine = _make_engine(
         engine_name,
@@ -891,7 +1055,7 @@ def _run_run(
         max_iterations=max_iterations,
         material_model=material_model,
     )
-    problems = engine.validate(case)
+    problems = engine.validate(engine_case)
     errors = errors_in(problems)
     if errors:
         capabilities = engine.capabilities()
@@ -916,14 +1080,21 @@ def _run_run(
 
     _validate_results_paths(case_path, results_dir)
     try:
-        result = engine.solve(case)
+        result = engine.solve(engine_case)
     except EngineError as exc:
         print(f"magwave run: {_one_line(exc)}", file=sys.stderr)
         return 2
 
     for problem in result.problems:
         print(f"magwave run: {problem}", file=sys.stderr)
-    _write_solve_results(case_path, case, engine.capabilities(), result.samples, results_dir)
+    _write_solve_results(
+        case_path,
+        case,
+        engine.capabilities(),
+        result.samples,
+        results_dir,
+        allow_cad_defects=allow_cad_defects,
+    )
     print(f"case: {case.name}  engine: {result.engine_id} {result.engine_version} ({result.rung})")
     for index, (probe, sample) in enumerate(zip(case.probes, result.samples, strict=True)):
         point_text = ", ".join(repr(float(coord)) for coord in probe.point)
@@ -940,6 +1111,8 @@ def _run_export(
     points: np.ndarray,
     output_format: str,
     out_path: str | None,
+    *,
+    allow_cad_defects: bool = False,
 ) -> int:
     from .engines.base import errors_in
     from .engines.magpylib_engine import MagpylibEngine, field_magnitude
@@ -950,9 +1123,13 @@ def _run_export(
     case = _load_case_for_cli(case_path, "export")
     if case is None:
         return 1
+    refused = _refuse_manifest_defects(case, "export", allow=allow_cad_defects)
+    if refused is not None:
+        return refused
+    engine_case = _case_for_engine(case, allow_cad_defects)
 
     engine = MagpylibEngine()
-    problems = engine.validate(case)
+    problems = engine.validate(engine_case)
     errors = errors_in(problems)
     if errors:
         capabilities = engine.capabilities()
@@ -968,10 +1145,12 @@ def _run_export(
     for problem in problems:
         print(f"magwave export: {problem}", file=sys.stderr)
 
-    field = engine.sample(case, points)
+    field = engine.sample(engine_case, points)
     magnitude = field_magnitude(field)
     formatter = _format_csv if output_format == "csv" else _format_json
-    output_text = formatter(points, field, magnitude, engine)
+    output_text = formatter(
+        points, field, magnitude, engine, case=case, allow_cad_defects=allow_cad_defects
+    )
 
     if out_path is None or out_path == "-":
         sys.stdout.write(output_text)
@@ -1083,6 +1262,7 @@ def _dispatch(
             max_iterations=args.max_iterations,
             results_dir=args.results_dir,
             dry_run=args.dry_run,
+            allow_cad_defects=args.allow_cad_defects,
         )
     if args.command == "export":
         if args.case is None:
@@ -1102,7 +1282,13 @@ def _dispatch(
             points = parse_grid(args.grid) if args.grid is not None else parse_points(args.points)
         except ValueError as exc:
             parser.error(str(exc))
-        return _run_export(args.case, points, args.format or "csv", args.out)
+        return _run_export(
+            args.case,
+            points,
+            args.format or "csv",
+            args.out,
+            allow_cad_defects=args.allow_cad_defects,
+        )
     if args.command == "solve":
         if args.case is None:
             parser.error("solve: a case JSON path is required")
@@ -1128,6 +1314,7 @@ def _dispatch(
                 element_size=element_size,
                 max_iterations=args.max_iterations,
                 results_dir=args.results_dir,
+                allow_cad_defects=args.allow_cad_defects,
             )
         if (args.grid is None) == (args.points is None):
             parser.error("solve: exactly one of --grid or --points is required")
@@ -1140,6 +1327,7 @@ def _dispatch(
             points,
             args.format or "csv",
             results_dir=args.results_dir,
+            allow_cad_defects=args.allow_cad_defects,
         )
     if args.command == "report":
         if args.json is not None or args.format or args.grid or args.points:
@@ -1153,6 +1341,7 @@ def _dispatch(
             args.out,
             element_size=element_size,
             max_iterations=args.max_iterations,
+            allow_cad_defects=args.allow_cad_defects,
         )
     if args.command == "converge":
         if args.engine == "magpylib":
@@ -1179,6 +1368,7 @@ def _dispatch(
             element_size=element_size,
             max_iterations=args.max_iterations,
             json_path=args.json,
+            allow_cad_defects=args.allow_cad_defects,
         )
     if args.command == "gui":
         if args.json is not None or args.engine:
@@ -1227,6 +1417,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--element-size and --sizes require a command")
         if args.dry_run:
             parser.error("--dry-run requires a command")
+        if args.allow_cad_defects:
+            parser.error("--allow-cad-defects requires a command")
         print(f"magwave {__version__} — M1 skeleton. See docs/PRD.md.")
         return 0
     if args.out is not None and args.command not in ("report", "export"):
@@ -1257,6 +1449,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"{args.command}: --sizes applies to converge only")
     if args.command != "run" and args.dry_run:
         parser.error(f"{args.command}: --dry-run applies to run only")
+    if (
+        args.command not in ("run", "solve", "report", "converge", "export")
+        and args.allow_cad_defects
+    ):
+        parser.error(
+            f"{args.command}: --allow-cad-defects applies to run, solve, report, converge and "
+            "export only"
+        )
     if args.report_accuracy and (args.command != "bench" or args.engine is None):
         parser.error("--report-accuracy is valid only together with bench --engine")
 

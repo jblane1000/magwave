@@ -18,6 +18,10 @@ from .mesh import Mesh, MeshStats
 _TOL = 1e-12
 
 
+class SolveError(ValueError):
+    """Raised when the linear axisymmetric solve cannot produce a trustworthy answer."""
+
+
 @dataclass(frozen=True)
 class SolveReport:
     """Linear solve metadata and verification residual (PRD FR-042)."""
@@ -111,6 +115,8 @@ def solve_axisymmetric(
     f_vec = np.asarray(load, dtype=np.float64).copy()
     if f_vec.shape != (n_nodes,):
         raise ValueError(f"load must have shape ({n_nodes},), got {f_vec.shape}")
+    if not np.all(np.isfinite(f_vec)):
+        raise ValueError("load vector must be finite")
 
     if constrained is None:
         raw_constrained = dirichlet_nodes(mesh)
@@ -156,12 +162,24 @@ def solve_axisymmetric(
     else:
         a_phi[is_constrained] = g_vec[is_constrained]
 
+    if not np.all(np.isfinite(a_phi)):
+        raise SolveError(
+            "linear solve produced a non-finite solution (the assembled system is singular or "
+            "ill-conditioned); nothing was reported as converged"
+        )
+
     f_norm = float(np.linalg.norm(f_bc))
     if f_norm == 0.0:
         rel_res = 0.0
     else:
         residual = f_bc - (k_bc @ a_phi)
         rel_res = float(np.linalg.norm(residual) / f_norm)
+
+    if not math.isfinite(rel_res):
+        raise SolveError(
+            "linear solve produced a non-finite relative residual; nothing was reported as "
+            "converged"
+        )
 
     report = SolveReport(
         unknowns=int(np.count_nonzero(free_mask)),

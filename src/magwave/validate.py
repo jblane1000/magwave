@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .cad.manifest import Manifest
-from .cad.roles import ROLES, unassigned
+from .cad.manifest import DEFECT_BLOCKING_KINDS, Manifest, compute_import_digest
+from .cad.roles import ROLES, describe_defect, unassigned
 from .cases import (
     COIL_DIMS,
     COMPONENT_TYPES,
@@ -78,12 +78,14 @@ class ValidationReport:
     valid: bool
     schema: str
     errors: tuple[ValidationError, ...]
+    warnings: tuple[ValidationError, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "errors": [error.to_dict() for error in self.errors],
             "schema": self.schema,
             "valid": self.valid,
+            "warnings": [warning.to_dict() for warning in self.warnings],
         }
 
 
@@ -553,7 +555,11 @@ def _validate_expected(
     return tolerances, all_tols_valid
 
 
-def _validate_manifest(data: Mapping[str, Any], errors: list[ValidationError]) -> None:
+def _validate_manifest(
+    data: Mapping[str, Any],
+    errors: list[ValidationError],
+    warnings: list[ValidationError],
+) -> None:
     raw_manifest = data.get("manifest")
     if raw_manifest is None:
         return
@@ -570,6 +576,18 @@ def _validate_manifest(data: Mapping[str, Any], errors: list[ValidationError]) -
                 f"body #{body.index} ({body.display_name}) has unassigned or invalid role "
                 f"{body.role!r}; expected one of {ROLES}",
             )
+    for pos, defect in enumerate(manifest.defects):
+        target = errors if defect.kind in DEFECT_BLOCKING_KINDS else warnings
+        _add(target, f"case.manifest.defects[{pos}]", describe_defect(manifest, defect))
+    if (
+        manifest.import_digest is not None
+        and compute_import_digest(manifest) != manifest.import_digest
+    ):
+        _add(
+            errors,
+            "case.manifest.import_digest",
+            "manifest does not match its import (edited after import)",
+        )
 
 
 def _validate_mesh(data: Mapping[str, Any], errors: list[ValidationError]) -> None:
@@ -602,6 +620,7 @@ def validate_case_data(data: Any) -> ValidationReport:
     raw_schema = data.get("schema")
     schema_seen = raw_schema if isinstance(raw_schema, str) else ""
     errors: list[ValidationError] = []
+    warnings: list[ValidationError] = []
 
     _check_keys(data, "case", _TOP_REQUIRED, _TOP_OPTIONAL, errors)
 
@@ -652,7 +671,7 @@ def validate_case_data(data: Any) -> ValidationReport:
                 f"must be >= -273.15 deg C (absolute zero), got {temp!r}",
             )
 
-    _validate_manifest(data, errors)
+    _validate_manifest(data, errors, warnings)
     _validate_mesh(data, errors)
 
     if not errors:
@@ -667,7 +686,12 @@ def validate_case_data(data: Any) -> ValidationReport:
             else:
                 _add(errors, "case", text)
 
-    return ValidationReport(valid=not errors, schema=schema_seen, errors=tuple(errors))
+    return ValidationReport(
+        valid=not errors,
+        schema=schema_seen,
+        errors=tuple(errors),
+        warnings=tuple(warnings),
+    )
 
 
 def validate_case_text(text: str) -> ValidationReport:

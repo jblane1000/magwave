@@ -83,7 +83,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, NoReturn
 
-from .cad.manifest import Manifest
+from .cad.manifest import Manifest, compute_import_digest
 
 SCHEMA = "magwave.case/2"
 
@@ -1062,6 +1062,14 @@ class Case:
                 manifest = Manifest.from_dict(raw_manifest)
             except ValueError as exc:
                 _fail("case.manifest", str(exc))
+            if (
+                manifest.import_digest is not None
+                and compute_import_digest(manifest) != manifest.import_digest
+            ):
+                _fail(
+                    "case.manifest.import_digest",
+                    "manifest does not match its import (edited after import)",
+                )
         raw_mesh = doc.get("mesh")
         mesh: MeshSpec | None = None
         if raw_mesh is not None:

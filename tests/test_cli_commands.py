@@ -66,7 +66,7 @@ def test_validate_shipped_examples_exit_zero_and_emit_deterministic_json(
 
     text_first = report_path.read_text(encoding="utf-8")
     payload = json.loads(text_first)
-    assert payload == {"errors": [], "schema": "magwave.case/2", "valid": True}
+    assert payload == {"errors": [], "schema": "magwave.case/2", "valid": True, "warnings": []}
     assert text_first == json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
     report_path_2 = tmp_path / "report2.json"
@@ -155,6 +155,7 @@ def test_validate_rejects_case_v1_naming_schema_and_checks_other_defects(
         ],
         "schema": "magwave.case/1",
         "valid": False,
+        "warnings": [],
     }
 
 

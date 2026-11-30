@@ -5,6 +5,7 @@ Pure standard-library dataclasses: no third-party imports are permitted in this 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 SOURCES: tuple[str, ...] = ("step", "iges", "mesh")
+_HEX_LOWER = frozenset("0123456789abcdef")
 DEFECT_KINDS: tuple[str, ...] = (
     "open_shell",
     "non_manifold_edge",
@@ -23,6 +25,20 @@ DEFECT_KINDS: tuple[str, ...] = (
     "defeature_failed",
     "defeature_invalid",
 )
+DEFECT_BLOCKING_KINDS: frozenset[str] = frozenset(
+    {
+        "skipped_body",  # geometry dropped
+        "open_shell",  # surface is not a solid
+        "imported_as_shell",  # solid imported as shell
+        "interference",  # bodies overlap
+        "merged_body",  # bodies fused into one
+        "non_manifold_edge",  # topology broken
+    }
+)
+DEFECT_ADVISORY_KINDS: frozenset[str] = frozenset(DEFECT_KINDS) - DEFECT_BLOCKING_KINDS
+assert set(DEFECT_KINDS) >= DEFECT_BLOCKING_KINDS
+assert not (DEFECT_BLOCKING_KINDS & DEFECT_ADVISORY_KINDS)
+assert set(DEFECT_KINDS) == DEFECT_BLOCKING_KINDS | DEFECT_ADVISORY_KINDS
 
 
 def _check_int(value: Any, name: str) -> int:
@@ -45,6 +61,12 @@ def _check_bbox(value: Any, name: str) -> tuple[float, float, float, float, floa
         raise ValueError(f"{name}: expected a 6-element sequence (x0, y0, z0, x1, y1, z1)")
     coords = tuple(_check_float(item, f"{name}[{i}]") for i, item in enumerate(value))
     return coords  # type: ignore[return-value]
+
+
+def _check_sha256_hex(value: Any, name: str) -> str:
+    if not isinstance(value, str) or len(value) != 64 or any(ch not in _HEX_LOWER for ch in value):
+        raise ValueError(f"{name}: expected a 64-character lowercase hex string")
+    return value
 
 
 @dataclass
@@ -285,6 +307,8 @@ class Manifest:
     defects: list[Defect] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     defeatures: list[DefeatureRecord] = field(default_factory=list)
+    import_digest: str | None = None
+    source_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.path, str) or not self.path:
@@ -308,6 +332,14 @@ class Manifest:
                 raise ValueError(
                     f"manifest.defeatures: expected DefeatureRecord, got {type(record).__name__}"
                 )
+        if (self.import_digest is None) != (self.source_sha256 is None):
+            raise ValueError(
+                "manifest: import_digest and source_sha256 must either both be set or both be None"
+            )
+        if self.import_digest is not None:
+            self.import_digest = _check_sha256_hex(self.import_digest, "manifest.import_digest")
+        if self.source_sha256 is not None:
+            self.source_sha256 = _check_sha256_hex(self.source_sha256, "manifest.source_sha256")
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -320,6 +352,10 @@ class Manifest:
         }
         if self.defeatures:
             payload["defeatures"] = [record.to_dict() for record in self.defeatures]
+        if self.import_digest is not None:
+            payload["import_digest"] = self.import_digest
+        if self.source_sha256 is not None:
+            payload["source_sha256"] = self.source_sha256
         return payload
 
     @classmethod
@@ -327,7 +363,7 @@ class Manifest:
         if not isinstance(data, Mapping):
             raise ValueError(f"manifest: expected mapping, got {type(data).__name__}")
         required = {"path", "format", "units", "bodies", "defects", "warnings"}
-        optional = {"defeatures"}
+        optional = {"defeatures", "import_digest", "source_sha256"}
         missing = sorted(required - set(data))
         unknown = sorted(set(data) - required - optional)
         if missing:
@@ -357,6 +393,8 @@ class Manifest:
             defects=[Defect.from_dict(item) for item in raw_defects],
             warnings=list(raw_warnings),
             defeatures=[DefeatureRecord.from_dict(item) for item in raw_defeatures],
+            import_digest=data.get("import_digest"),
+            source_sha256=data.get("source_sha256"),
         )
 
     def to_json(self, *, indent: int = 2) -> str:
@@ -371,3 +409,23 @@ class Manifest:
         except json.JSONDecodeError as exc:
             raise ValueError(f"manifest: not valid JSON ({exc})") from exc
         return cls.from_dict(data)
+
+
+def compute_import_digest(manifest: Manifest) -> str:
+    """Compute the SHA-256 tamper-evidence digest for an imported manifest."""
+    if manifest.source_sha256 is None:
+        raise ValueError("manifest.source_sha256 must be set to compute import_digest")
+    source_sha = _check_sha256_hex(manifest.source_sha256, "manifest.source_sha256")
+    payload = manifest.to_dict()
+    payload.pop("import_digest", None)
+    payload.pop("source_sha256", None)
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8") + source_sha.encode("ascii")).hexdigest()
+
+
+def stamp_import_digest(manifest: Manifest, source_sha256: str) -> Manifest:
+    """Validate ``source_sha256``, stamp both digest fields onto ``manifest``, and return it."""
+    validated = _check_sha256_hex(source_sha256, "source_sha256")
+    manifest.source_sha256 = validated
+    manifest.import_digest = compute_import_digest(manifest)
+    return manifest

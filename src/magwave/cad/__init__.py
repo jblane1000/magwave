@@ -23,6 +23,8 @@ from .defeature import (
 )
 from .defeature import defeature as defeature_shape
 from .manifest import (
+    DEFECT_ADVISORY_KINDS,
+    DEFECT_BLOCKING_KINDS,
     DEFECT_KINDS,
     SOURCES,
     Body,
@@ -30,8 +32,20 @@ from .manifest import (
     Defect,
     Manifest,
     RemovedFeature,
+    compute_import_digest,
+    stamp_import_digest,
 )
-from .roles import ROLES, UnassignedBodiesError, assign, require_all_assigned, unassigned
+from .roles import (
+    ROLES,
+    ManifestDefectsError,
+    UnassignedBodiesError,
+    assign,
+    defects_present,
+    describe_defect,
+    require_all_assigned,
+    require_no_defects,
+    unassigned,
+)
 
 STEP_FORMATS = frozenset({"step", "stp"})
 IGES_FORMATS = frozenset({"iges", "igs"})
@@ -95,6 +109,8 @@ def import_cad(
 
 
 __all__ = [
+    "DEFECT_ADVISORY_KINDS",
+    "DEFECT_BLOCKING_KINDS",
     "DEFECT_KINDS",
     "IGES_FORMATS",
     "MESH_FORMATS",
@@ -109,14 +125,20 @@ __all__ = [
     "Defect",
     "FaceDescriptor",
     "Manifest",
+    "ManifestDefectsError",
     "MissingExtraError",
     "RemovedFeature",
     "UnassignedBodiesError",
     "assign",
     "boolean_subtract",
     "boolean_union",
+    "compute_import_digest",
     "defeature_shape",
+    "defects_present",
+    "describe_defect",
     "import_cad",
     "require_all_assigned",
+    "require_no_defects",
+    "stamp_import_digest",
     "unassigned",
 ]
