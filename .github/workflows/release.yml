@@ -112,6 +112,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout (release notes live in the repo)
+        uses: actions/checkout@v4
       - name: Download dist artifact
         uses: actions/download-artifact@v4
         with:
