@@ -12,9 +12,18 @@ from __future__ import annotations
 import magpylib as magpy
 import numpy as np
 
+from ..cad.manifest import DEFECT_KINDS
+from ..cad.roles import describe_defect
 from ..cases import Case, Coil, Dipole, Magnet, Permeable, UniformField
 from ..units import MU0
-from .base import Capabilities, Problem, Result, Sample, raise_on_errors
+from .base import (
+    E_CAD_MANIFEST_DEFECTS,
+    Capabilities,
+    Problem,
+    Result,
+    Sample,
+    raise_on_errors,
+)
 
 ENGINE_ID = "magpylib"
 RUNG = "second-code"
@@ -25,7 +34,21 @@ E_UNSUPPORTED_COIL = "E_UNSUPPORTED_COIL"
 E_UNSUPPORTED_QUANTITY = "E_UNSUPPORTED_QUANTITY"
 E_UNSUPPORTED_PERMEABLE = "E_UNSUPPORTED_PERMEABLE"
 E_UNSUPPORTED_FORCE_PERMEABLE = "E_UNSUPPORTED_FORCE_PERMEABLE"
+E_UNSUPPORTED_FORCE_MANIFEST = "E_UNSUPPORTED_FORCE_MANIFEST"
 E_UNSUPPORTED_DEMAG_CURVE = "E_UNSUPPORTED_DEMAG_CURVE"
+
+_DEFECT_SEVERITY: dict[str, str] = {
+    "skipped_body": "error",
+    "open_shell": "error",
+    "imported_as_shell": "error",
+    "interference": "error",
+    "defeature_invalid": "error",
+    "merged_body": "warning",
+    "non_manifold_edge": "warning",
+    "unnamed_body": "warning",
+    "defeature_failed": "warning",
+}
+assert set(_DEFECT_SEVERITY) == set(DEFECT_KINDS)
 
 
 def _label(component: Magnet | Coil | Dipole | Permeable | UniformField, index: int) -> str:
@@ -169,12 +192,32 @@ class MagpylibEngine:
                     "error",
                 )
             )
+        if case.manifest is not None:
+            for defect in case.manifest.defects:
+                problems.append(
+                    Problem(
+                        E_CAD_MANIFEST_DEFECTS,
+                        f"{case.name}: CAD manifest defect: {describe_defect(case.manifest, defect)}",
+                        _DEFECT_SEVERITY[defect.kind],
+                    )
+                )
         has_permeable_component = any(isinstance(c, Permeable) for c in case.components)
         has_permeable_manifest = case.manifest is not None and any(
             body.role == "permeable_solid" for body in case.manifest.bodies
         )
         has_permeable = has_permeable_component or has_permeable_manifest
         has_force_probe = any(probe.quantity == "F" for probe in case.probes)
+        has_manifest_bodies = case.manifest is not None and bool(case.manifest.bodies)
+        if has_force_probe and has_manifest_bodies:
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_FORCE_MANIFEST,
+                    f"{case.name}: case requests force F with imported CAD manifest bodies; "
+                    "Tier 0 (magpylib, free-space only) cannot model imported manifold bodies "
+                    "for force regardless of assigned body role — nothing was solved.",
+                    "error",
+                )
+            )
         if has_force_probe and has_permeable:
             problems.append(
                 Problem(

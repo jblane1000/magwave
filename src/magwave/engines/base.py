@@ -11,6 +11,9 @@ The contract that makes the protocol worth having is *capability-first validatio
   the problems if any of them is an error. An engine that returns a number for a case it
   cannot model hands the user a plausible wrong answer — the defect class ADR-0003 exists
   to prevent (NFR-8).
+* Every ``validate(case)`` must emit a :class:`Problem` with code
+  ``E_CAD_MANIFEST_DEFECTS`` for each defect recorded on ``case.manifest``, because a case
+  whose geometry is known-incomplete must never be solved silently.
 
 This module imports nothing but the standard library and :mod:`magwave.cases`, so the
 protocol can be exercised (and a lying engine caught) without any solver installed.
@@ -28,6 +31,9 @@ from ..cases import PROBE_COMPONENTS, Case
 #: Problem severities. An ``error`` means the case cannot be solved by this engine; a
 #: ``warning`` is attached to a result that was produced anyway.
 SEVERITIES = ("error", "warning")
+
+#: Code emitted by every engine's ``validate()`` for each CAD manifest defect.
+E_CAD_MANIFEST_DEFECTS = "E_CAD_MANIFEST_DEFECTS"
 
 _AXES = {"x": 0, "y": 1, "z": 2}
 

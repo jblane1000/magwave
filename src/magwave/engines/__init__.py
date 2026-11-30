@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from .base import (
+    E_CAD_MANIFEST_DEFECTS,
     Capabilities,
     ConvergenceInfo,
     Engine,
@@ -24,6 +25,7 @@ from .base import (
 )
 
 __all__ = [
+    "E_CAD_MANIFEST_DEFECTS",
     "Capabilities",
     "ConvergenceInfo",
     "Engine",

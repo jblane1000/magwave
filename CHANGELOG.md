@@ -6,6 +6,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- **CAD manifest defect helpers and CLI gate (`magwave.cad.roles`, `--allow-cad-defects`)**: added `describe_defect`, `defects_present`, `require_no_defects`, and `ManifestDefectsError`; added `--allow-cad-defects` for `run`, `solve`, `report`, and `converge`, while `gui` refuses defect-carrying manifests unconditionally before launching.
+- **Engine defect surfacing and Tier 0 manifest force refusal (`E_CAD_MANIFEST_DEFECTS`, `E_UNSUPPORTED_FORCE_MANIFEST`)**: added `E_CAD_MANIFEST_DEFECTS` to `magwave.engines.base` and surfaced manifest defects in both `MagpylibEngine.validate()` (with per-kind error/warning severities across `DEFECT_KINDS`) and `Fem2dEngine.validate()` (as warnings); added `E_UNSUPPORTED_FORCE_MANIFEST` in `MagpylibEngine.validate()` whenever a force probe co-occurs with any CAD manifest bodies regardless of assigned role.
+- **Manifest tamper evidence (`import_digest`, `source_sha256`, `compute_import_digest`, `stamp_import_digest`)**: `magwave import` now stamps SHA-256 tamper evidence over the final manifest and source CAD bytes, `Case.from_dict` and `validate_case_data` reject tampered digests, `magwave solve` (Tier 0) warns on unattested manifests, and `write_results` stamps `manifest` / `manifest_attested` (plus CSV `# cad defects` provenance when `--allow-cad-defects` is used).
+- **Linear FEM refusal type (`magwave.fem2d.solve.SolveError`)**: added `SolveError(ValueError)` for non-finite linear FEM solutions and relative residuals.
+
+### Changed
+
+- **Manifest defects fail closed in `magwave validate` and CLI consumers**: `magwave validate` now reports one error per defect at `case.manifest.defects[i]`, and `run`, `solve`, `report`, `converge`, and `gui` exit `1` before solving when a manifest carries defects unless overridden with `--allow-cad-defects` (not available on `gui`).
+
+### Fixed
+
+- **Refuse non-finite input/output on the linear FEM and results paths**: `solve_axisymmetric` now refuses non-finite load vectors (`"load vector must be finite"`), non-finite `a_phi` solutions (`SolveError`), and non-finite relative residuals (`SolveError`); `Fem2dEngine._solve_core` guards `ConvergenceInfo` construction against non-finite linear reports; `write_results` refuses non-finite sample numbers before writing any files.
+
 ## [0.1.0] - 2026-11-29
 
 First release. Tier 0 analytic solver, Tier 1 axisymmetric finite-element solver with

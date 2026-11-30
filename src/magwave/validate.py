@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .cad.manifest import Manifest
-from .cad.roles import ROLES, unassigned
+from .cad.manifest import Manifest, compute_import_digest
+from .cad.roles import ROLES, describe_defect, unassigned
 from .cases import (
     COIL_DIMS,
     COMPONENT_TYPES,
@@ -570,6 +570,17 @@ def _validate_manifest(data: Mapping[str, Any], errors: list[ValidationError]) -
                 f"body #{body.index} ({body.display_name}) has unassigned or invalid role "
                 f"{body.role!r}; expected one of {ROLES}",
             )
+    for pos, defect in enumerate(manifest.defects):
+        _add(errors, f"case.manifest.defects[{pos}]", describe_defect(manifest, defect))
+    if (
+        manifest.import_digest is not None
+        and compute_import_digest(manifest) != manifest.import_digest
+    ):
+        _add(
+            errors,
+            "case.manifest.import_digest",
+            "manifest does not match its import (edited after import)",
+        )
 
 
 def _validate_mesh(data: Mapping[str, Any], errors: list[ValidationError]) -> None:

@@ -352,7 +352,10 @@ def test_tier0_permeable_force_refusal_gate(tmp_path: Path) -> None:
         manifest=manifest,
     )
     m_errors = [p for p in tier0.validate(manifest_force_case) if p.is_error]
-    assert [p.code for p in m_errors] == ["E_UNSUPPORTED_FORCE_PERMEABLE"]
+    assert [p.code for p in m_errors] == [
+        "E_UNSUPPORTED_FORCE_MANIFEST",
+        "E_UNSUPPORTED_FORCE_PERMEABLE",
+    ]
 
     # Free-space F probe stays E_UNSUPPORTED_QUANTITY and names tier
     freespace_force = replace(

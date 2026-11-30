@@ -25,6 +25,14 @@ class UnassignedBodiesError(ValueError):
         super().__init__(f"unassigned bodies block solve: {listing}")
 
 
+class ManifestDefectsError(ValueError):
+    """Raised when solving is attempted while a CAD manifest records import defects."""
+
+    def __init__(self, defects: Iterable[Defect], listing: str) -> None:
+        self.defects: tuple[Defect, ...] = tuple(defects)
+        super().__init__(f"CAD import defects block solve: {listing}")
+
+
 def assign(manifest: Manifest, mapping: Mapping[int | str, str]) -> Manifest:
     """Assign roles to bodies in ``manifest`` by index or name (FR-013).
 
@@ -98,3 +106,43 @@ def require_all_assigned(manifest_or_case: Any) -> None:
     missing = unassigned(manifest)
     if missing:
         raise UnassignedBodiesError(missing)
+
+
+def describe_defect(manifest: Manifest, defect: Defect) -> str:
+    """Format ``defect`` with its body index and display name (or ``global``) from ``manifest``."""
+    if defect.body_index is None:
+        return f"{defect.kind} (global): {defect.detail}"
+    for body in manifest.bodies:
+        if body.index == defect.body_index:
+            return (
+                f"{defect.kind} (body #{defect.body_index} '{body.display_name}'): {defect.detail}"
+            )
+    return f"{defect.kind} (body #{defect.body_index}): {defect.detail}"
+
+
+def defects_present(manifest: Manifest) -> list[Defect]:
+    """Return all defects recorded on ``manifest``."""
+    return list(manifest.defects)
+
+
+def require_no_defects(manifest_or_case: Any) -> None:
+    """Raise :class:`ManifestDefectsError` if ``manifest_or_case`` records any CAD defects."""
+    if isinstance(manifest_or_case, Manifest):
+        manifest = manifest_or_case
+    elif hasattr(manifest_or_case, "manifest"):
+        manifest = manifest_or_case.manifest
+        if manifest is None:
+            return
+        if not isinstance(manifest, Manifest):
+            raise TypeError(
+                f"expected Manifest or None on .manifest, got {type(manifest).__name__}"
+            )
+    else:
+        raise TypeError(
+            f"expected Manifest or object with .manifest, got {type(manifest_or_case).__name__}"
+        )
+
+    defects = defects_present(manifest)
+    if defects:
+        listing = "; ".join(describe_defect(manifest, defect) for defect in defects)
+        raise ManifestDefectsError(defects, listing)
