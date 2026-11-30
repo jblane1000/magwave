@@ -183,7 +183,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--results-dir",
         metavar="DIR",
         default=None,
-        help="solve/run: directory for .results.json and .results.csv (default: case directory)",
+        help=(
+            "solve/run: existing directory for .results.json and .results.csv "
+            "(default: case directory; the directory must already exist)"
+        ),
     )
     parser.add_argument(
         "--dry-run",
