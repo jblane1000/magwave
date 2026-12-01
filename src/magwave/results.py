@@ -102,7 +102,7 @@ def write_results(
             attestation = "defects_allowed_by_cli"
         elif not attested:
             attestation = "unattested"
-        if attestation is not None:
+        if attestation is not None or case.manifest.defects:
             payload["manifest"] = {
                 "attestation": attestation,
                 "attested": attested,
@@ -119,10 +119,18 @@ def write_results(
         f"# case: {case.name}",
         f"# case_sha256: {case_sha256}",
     ]
-    if attestation == "defects_allowed_by_cli" and case.manifest is not None:
-        csv_lines.append(
-            f"# cad defects: {len(case.manifest.defects)} (allowed by --allow-cad-defects)"
-        )
+    if case.manifest is not None and case.manifest.defects:
+        if allow_cad_defects:
+            csv_lines.append(
+                f"# cad defects: {len(case.manifest.defects)} (allowed by --allow-cad-defects)"
+            )
+        else:
+            attested_text = "true" if case.manifest.import_digest is not None else "false"
+            kinds = ", ".join(dict.fromkeys(defect.kind for defect in case.manifest.defects))
+            csv_lines.append(f"# manifest_attested: {attested_text}")
+            csv_lines.append(
+                f"# manifest_defects: {len(case.manifest.defects)} (advisory: {kinds})"
+            )
     csv_lines.append("x_m,y_m,z_m,Bx_T,By_T,Bz_T,Bmag_T")
     for sample in sample_tuple:
         values = [*sample.point, *sample.vector, sample.value("magnitude")]

@@ -8,6 +8,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [0.1.1] - 2026-12-01
+
+### Added
+
 - **CAD manifest defect helpers and CLI gate (`magwave.cad.roles`, `--allow-cad-defects`)**: added `describe_defect`, `defects_present`, `require_no_defects`, and `ManifestDefectsError`; added `--allow-cad-defects` for `run`, `solve`, `report`, and `converge`, while `gui` refuses defect-carrying manifests unconditionally before launching.
 - **Engine defect surfacing and Tier 0 manifest force refusal (`E_CAD_MANIFEST_DEFECTS`, `E_UNSUPPORTED_FORCE_MANIFEST`)**: added `E_CAD_MANIFEST_DEFECTS` to `magwave.engines.base` and surfaced manifest defects in both `MagpylibEngine.validate()` (with per-kind error/warning severities across `DEFECT_KINDS`) and `Fem2dEngine.validate()` (as warnings); added `E_UNSUPPORTED_FORCE_MANIFEST` in `MagpylibEngine.validate()` whenever a force probe co-occurs with any CAD manifest bodies regardless of assigned role.
 - **Manifest tamper evidence (`import_digest`, `source_sha256`, `compute_import_digest`, `stamp_import_digest`)**: `magwave import` now stamps SHA-256 tamper evidence over the final manifest and source CAD bytes, `Case.from_dict` and `validate_case_data` reject tampered digests, `magwave solve` (Tier 0) warns on unattested manifests, and `write_results` stamps `manifest` / `manifest_attested` (plus CSV `# cad defects` provenance when `--allow-cad-defects` is used).
@@ -16,12 +24,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 
 - **Manifest defects fail closed in `magwave validate` and CLI consumers**: `magwave validate` reports each blocking defect as an error at `case.manifest.defects[i]` and each advisory defect in the new `warnings` list, and `run`, `solve`, `report`, `converge`, and `export` exit `1` before solving when a manifest carries blocking defects unless overridden with `--allow-cad-defects` (`gui` refuses unconditionally).
-- **CAD defect severities are split (`DEFECT_BLOCKING_KINDS`, `DEFECT_ADVISORY_KINDS`)**: blocking kinds still refuse, advisory kinds (`unnamed_body`, `defeature_failed`, `defeature_invalid`) are recorded as warnings and no longer block a solve; `validate` reports them in `warnings` instead of `errors`.
-- **`magwave export` gated with `--allow-cad-defects`**: `magwave export` is gated like the other sample-writing verbs, with `--allow-cad-defects` and the same attestation stamping.
-- **`Fem2dEngine` engine version moved to `+m5.4d`**: bumped for the semantic change in the linear solve refusal.
+- **CAD defect severities are split (`DEFECT_BLOCKING_KINDS`, `DEFECT_ADVISORY_KINDS`)**: blocking kinds still refuse, advisory kinds (`unnamed_body`, `defeature_failed`, `defeature_invalid`) warn and continue without blocking a solve; `validate` reports them in `warnings` instead of `errors`.
+- **`magwave export` gated and `--allow-cad-defects` misuse rejected**: `magwave export` is gated like `run`/`solve`/`report`/`converge` with `--allow-cad-defects` and the same attestation stamping, while passing `--allow-cad-defects` to commands where it does not apply (`validate`, `bench`, `import`, `gui`) is rejected.
+- **`Fem2dEngine` engine version moved to `+m5.4d`**: bumped for the semantic change in the linear solve refusal (`0.1.0+m5.4d` in PR #44; `0.1.1+m5.4d` in this release).
 
 ### Fixed
 
+- **Record manifest defects in results artefacts for attested cases (#45)**: `write_results` now writes the `manifest` block (`attestation: null`, `attested: true`, `defects`) and `manifest_attested: true` whenever `case.manifest.defects` is non-empty, including attested cases with advisory-only defects, while keeping clean attested and `--allow-cad-defects` artefacts byte-identical; when `allow_cad_defects` is false and defects are present, the results CSV appends `# manifest_attested: {true|false}` and `# manifest_defects: {n} (advisory: {kinds})` after `# case_sha256:`.
 - **Refuse non-finite input/output on the linear FEM and results paths**: `solve_axisymmetric` now refuses non-finite load vectors (`"load vector must be finite"`), non-finite `a_phi` solutions (`SolveError`), and non-finite relative residuals (`SolveError`); `Fem2dEngine._solve_core` guards `ConvergenceInfo` construction against non-finite linear reports; `write_results` refuses non-finite sample numbers before writing any files.
 
 ## [0.1.0] - 2026-11-29
