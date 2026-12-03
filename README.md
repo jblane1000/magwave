@@ -5,11 +5,12 @@ Open-source 3D magnetic field simulator for **permanent magnets, coils and — l
 MagWave is built for the case the existing tools get wrong: you have a **CAD assembly**, you need to know
 the field, and you do not want to spend five figures or a weekend on solver input files.
 
-> **Status: pre-release, milestones M0–M5 complete.** Working today: the analytic Tier 0 solver, an
-> axisymmetric Tier 1 finite-element solver with nonlinear steel, permanent-magnet demagnetization,
-> force computation and per-case mesh-density control with a convergence study, plus the desktop GUI,
-> CAD import and the validation harness. Arbitrary 3D assemblies are Tier 2; there is no packaged
-> release yet (M6 — see [docs/ROADMAP.md](docs/ROADMAP.md)).
+> **Status: v0.1 released (v0.1.1, 2026-12-01), milestones M0–M6 complete.** Working today: the analytic Tier 0
+> solver, an axisymmetric Tier 1 finite-element solver with nonlinear steel, permanent-magnet
+> demagnetization, force computation and per-case mesh-density control with a convergence study, plus
+> the desktop GUI, CAD import and the validation harness. A universal wheel (`py3-none-any`) and sdist
+> are published on GitHub releases. Arbitrary 3D assemblies are Tier 2 (M7, not started — see
+> [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ## Why this exists
 

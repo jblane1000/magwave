@@ -15,6 +15,26 @@ Milestones are gates, not dates. A milestone closes only when its exit criterion
 
 FR-012 closed 2026-11-19 with `src/magwave/cad/defeature.py` (`boolean_union`, `boolean_subtract`, `defeature`), manifest `DefeatureRecord` reporting, `--defeature-below` CLI wiring, and the 40-fillet regression test in `tests/test_defeature.py` (completing M4).
 
+## Status
+
+As of 2026-12-02:
+
+| # | State |
+|---|---|
+| M0–M4 | closed |
+| M5 | closed; every stage delivered (M5.4b not adopted, recorded as superseded history in ADR 0009) |
+| M6 | **released**: v0.1.0 tagged 2026-11-29, v0.1.1 tagged 2026-12-01 (universal `py3-none-any` wheel plus sdist on the GitHub release; the Windows CI job installs the built wheel and drives `--version`, `validate`, `solve` and `bench` through the console script) |
+| M7 | next, not started |
+
+One M6 criterion is outstanding and is recorded here rather than claimed as met. PRD §9.5 asks for the
+first-run walkthrough to be performed by a second person or on a fresh VM. The fresh-VM leg is done
+and evidenced; the second-person leg has not been performed, and both v0.1.0 and v0.1.1 shipped
+without it.
+
+M7 means an Elmer/NGSolve **adapter** plus a TEAM 20 case. The Elmer binaries are used today only as
+verification oracles for M5 gates (`tools/elmer_force.py`, `tools/elmer_permeable.py`); that is not
+the adapter and does not start M7.
+
 ### M5 stage detail
 
 Briefs and PRs number M5 sub-stages; this is the authoritative list, so a stage number never drifts.
@@ -27,10 +47,11 @@ Briefs and PRs number M5 sub-stages; this is the authoritative list, so a stage 
 | M5.4 | force and torque: Maxwell stress + coenergy/virtual work | delivered (PR #19) |
 | M5.4b | delta-extrapolation attempt | not adopted — sub-cell shifts remeshed, ladder invalid; recorded as superseded history in ADR 0009 (PR #20 closed) |
 | M5.4c | cell-aligned virtual-work shift (`E_FORCE_DELTA_NOT_ALIGNED`) | delivered (PR #21) |
-| M5.5 | mesh density control: per-case `mesh.element_size`, CLI override, convergence table | pending |
+| M5.5 | mesh density control: per-case `mesh.element_size`, CLI override, convergence table | delivered (PR #25) |
 
 **Open boundary is not an M5 stage.** Infinite-domain handling belongs to **M7** with TEAM 20 and the
 Elmer/NGSolve adapter. The analytic sphere references for it (arXiv:2611.15453) are captured in
 `docs/briefs/lit-note-open-boundary-and-newton.md` and land with M7. Planar geometry remains M5 work.
 
-Deliberately after v0.1: parametric sweeps UI, coil editor, phasor/eddy (Tier 3), scripting recipes.
+Deferred past v0.1, not started: parametric sweeps UI, coil editor, phasor/eddy (Tier 3), scripting
+recipes.
