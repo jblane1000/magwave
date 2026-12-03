@@ -1160,56 +1160,6 @@ def _run_run(
     return 0
 
 
-def _run_solve_elmer(
-    case_path: str,
-    *,
-    results_dir: str | None = None,
-    allow_cad_defects: bool = False,
-) -> int:
-    from .engines.base import errors_in
-
-    case = _load_case_for_cli(case_path, "solve")
-    if case is None:
-        return 2
-    refused = _refuse_manifest_defects(case, "solve", allow=allow_cad_defects)
-    if refused is not None:
-        return refused
-    engine_case = _case_for_engine(case, allow_cad_defects)
-    engine = _make_engine("elmer")
-    problems = engine.validate(engine_case)
-    errors = errors_in(problems)
-    if errors:
-        capabilities = engine.capabilities()
-        print(
-            f"magwave solve: engine {capabilities.engine_id} {capabilities.engine_version} "
-            f"cannot solve case {case.name!r}:",
-            file=sys.stderr,
-        )
-        for problem in errors:
-            print(f"  {problem}", file=sys.stderr)
-        return 2
-    _validate_results_paths(case_path, results_dir)
-    result = engine.solve(engine_case)
-    for problem in result.problems:
-        print(f"magwave solve: {problem}", file=sys.stderr)
-    _write_solve_results(
-        case_path,
-        case,
-        engine.capabilities(),
-        result.samples,
-        results_dir,
-        allow_cad_defects=allow_cad_defects,
-    )
-    for index, (probe, sample) in enumerate(zip(case.probes, result.samples, strict=True)):
-        point_text = ", ".join(repr(float(coord)) for coord in probe.point)
-        value = float(result.value(index, probe.component))
-        print(
-            f"probe #{index} ({point_text}) m  {probe.quantity}  {probe.component} = "
-            f"{value!r} {sample.unit}"
-        )
-    return 0
-
-
 def _run_export(
     case_path: str,
     points: np.ndarray,

@@ -149,7 +149,7 @@ class ElmerEngine:
             None if wire_half_thickness is None else float(wire_half_thickness)
         )
         self._n_side = int(n_side)
-        self._version = "unsolved"
+        self._version = "ElmerSolver (pinned at solve time)"
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
