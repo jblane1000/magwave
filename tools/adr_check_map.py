@@ -95,9 +95,16 @@ def _extract_prose_only_reason(line: str) -> str | None:
 
 
 def _constraint_window(lines: list[str], number: int) -> list[str]:
-    """Return the constraint line plus up to three continuation lines."""
+    """Return the constraint line plus the continuation lines of its own paragraph.
+
+    The window stops at the next constraint, at a blank line, or after 20 lines. The
+    three-line cap this replaced clipped markers on bullets that wrap further than three
+    lines, which pushed authors into inserting the marker mid-sentence; the paragraph
+    rule keeps the marker at the end of the rule it belongs to and still cannot borrow a
+    neighbouring rule's marker (a blank line or the next constraint ends the search).
+    """
     window = [lines[number - 1]]
-    for follow in lines[number : number + 3]:
+    for follow in lines[number : number + 20]:
         # Stop at the next constraint or a paragraph break: a wrapped rule may
         # borrow its own continuation, never the following rule's tag.
         if CONSTRAINT_RE.match(follow) or not follow.strip():

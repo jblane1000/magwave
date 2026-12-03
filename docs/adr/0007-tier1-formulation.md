@@ -48,11 +48,11 @@ integral_Omega nu * [ r*(dA/dr)(dv/dr) + r*(dA/dz)(dv/dz) + (dA/dr)*v + A*(dv/dr
 Why `A = A_phi e_phi`:
 - **One scalar unknown and no gauge ambiguity:** in axisymmetry `div(A_phi e_phi) = 0`
   identically. -- prose-only: design rationale for the choice of A_phi; the one-DOF-per-node implementation is exercised by every fem2d solve test, and no test can distinguish 'gauge-free' from 'a gauge choice that happens to work' without re-deriving the formulation.
-- **Currents enter directly on the right-hand side:** volume windings (`J_phi = N*I / ((R2 - R1)*L)`, -- enforced-by: tests/test_adr_enforcement.py::test_adr0007_currents_enter_directly_on_rhs
+- **Currents enter directly on the right-hand side:** volume windings (`J_phi = N*I / ((R2 - R1)*L)`,
   fill factor `1.0` matching `src/magwave/benchmarks/checks.py:110` because `magwave.case/1` has
   no fill-factor field) use exact linear-triangle nodal integration; thin-sheet solenoids
   (`inner_radius == outer_radius`) and axially magnetised cylinders (`K_phi = M = Br_z / MU0`)
-  share the exact surface-current sheet path (`src/magwave/fem2d/assembly.py:load_sheet`).
+  share the exact surface-current sheet path (`src/magwave/fem2d/assembly.py:load_sheet`). -- enforced-by: tests/test_adr_enforcement.py::test_adr0007_currents_enter_directly_on_rhs
 - **Axis regularity condition:** pinning `A_phi = 0` on `r = 0` enforces the physical regularity
   `A_phi = alpha * r + O(r^3)` near the axis, eliminating any `1/r` singularity in field recovery
   via the exact limit `B_r = 0`, `B_z = 2 * dA/dr` at `r < 1e-12`
@@ -220,7 +220,8 @@ keeping `A_phi = 0` on the symmetry axis `r = 0` via symmetric elimination in
   to `7.620e-14` relative. -- enforced-by: tests/test_fem2d_permeable.py::test_air_only_sphere_reproduces_the_uniform_field
 - **Far-field truncation estimate:** The induced dipole perturbation of a sphere of radius `R`
   decays as `(R / r)^3`. With `l_max = 2R` and default `far_field_factor = 5.0`, the outer boundary
-  sits at `11 R`, so `(R / 11R)^3 ~ 7.5e-4` (< 0.1 %). Measured sensitivity at `h = 1.5625e-4` m: -- prose-only: an error estimate derived from the dipole decay and evidenced by the table above; the shipped default is a constant, and falsifying the estimate means re-running the table, not asserting a property.
+  sits at `11 R`, so `(R / 11R)^3 ~ 7.5e-4` (< 0.1 %). Measured sensitivity at `h = 1.5625e-4` m
+  is tabulated below. -- prose-only: an error estimate derived from the dipole decay and evidenced by the table above; the shipped default is a constant, and falsifying the estimate means re-running the table, not asserting a property.
 
 | `far_field_factor` | Nodes | Elements | Computed `B_z` (T) | Rel. err vs analytic | Solve wall time |
 |---:|---:|---:|---:|---:|---:|
@@ -264,13 +265,13 @@ non-monotone `H` or `B` tables loudly without sorting or dropping points):
   `mu_r`, `H(|B|) = |B| / (MU0 * mu_r)` on `[0, 0.9 * B_1]` (`0.009 T` for `steel-team20`), joined
   via a monotone `C^1` Hermite cubic bridge on `(0.9 * B_1, B_1)` to `(B_1, H_1, H'(B_1))` when
   rounded `mu_r` differs slightly from `B_1 / (MU0 * H_1)`. -- enforced-by: tests/test_materials_nonlinear.py::test_below_first_point_is_linear_from_origin
-- **Above the last table point (`|B| > B_last = 2.30 T`):** requires `saturation_B` (`Ms = 2.16 T` -- enforced-by: tests/test_materials_nonlinear.py::test_above_last_point_slope_tends_to_mu0
+- **Above the last table point (`|B| > B_last = 2.30 T`):** requires `saturation_B` (`Ms = 2.16 T`
   for `steel-team20`; `ValueError` naming material and field if `None`). Rather than extending the last
   table segment's finite permeability slope (which for TEAM 20 is `~1.59 * MU0` and would delay
   physical saturation indefinitely), the curve approaches the physical saturation asymptote
   `B = MU0 * H + Ms` (`H = (|B| - Ms) / MU0`, `dB/dH = MU0`) via a monotone `C^1` Hermite bridge on
   `(2.30, 2.388938) T` (bridging the `-23.6 kA/m` offset jump cleanly so Newton line search never
-  stalls across `2.30 T`), and evaluates `H = (|B| - Ms) / MU0` exactly for `|B| >= 2.388938 T`.
+  stalls across `2.30 T`), and evaluates `H = (|B| - Ms) / MU0` exactly for `|B| >= 2.388938 T`. -- enforced-by: tests/test_materials_nonlinear.py::test_above_last_point_slope_tends_to_mu0
 
 ### B.2 Consistent tangent Newton–Raphson and Armijo backtracking
 
