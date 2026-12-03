@@ -47,16 +47,16 @@ integral_Omega nu * [ r*(dA/dr)(dv/dr) + r*(dA/dz)(dv/dz) + (dA/dr)*v + A*(dv/dr
 
 Why `A = A_phi e_phi`:
 - **One scalar unknown and no gauge ambiguity:** in axisymmetry `div(A_phi e_phi) = 0`
-  identically.
+  identically. -- prose-only: design rationale for the choice of A_phi; the one-DOF-per-node implementation is exercised by every fem2d solve test, and no test can distinguish 'gauge-free' from 'a gauge choice that happens to work' without re-deriving the formulation.
 - **Currents enter directly on the right-hand side:** volume windings (`J_phi = N*I / ((R2 - R1)*L)`,
   fill factor `1.0` matching `src/magwave/benchmarks/checks.py:110` because `magwave.case/1` has
   no fill-factor field) use exact linear-triangle nodal integration; thin-sheet solenoids
   (`inner_radius == outer_radius`) and axially magnetised cylinders (`K_phi = M = Br_z / MU0`)
-  share the exact surface-current sheet path (`src/magwave/fem2d/assembly.py:load_sheet`).
+  share the exact surface-current sheet path (`src/magwave/fem2d/assembly.py:load_sheet`). -- enforced-by: tests/test_adr_enforcement.py::test_adr0007_currents_enter_directly_on_rhs
 - **Axis regularity condition:** pinning `A_phi = 0` on `r = 0` enforces the physical regularity
   `A_phi = alpha * r + O(r^3)` near the axis, eliminating any `1/r` singularity in field recovery
   via the exact limit `B_r = 0`, `B_z = 2 * dA/dr` at `r < 1e-12`
-  (`src/magwave/fem2d/field.py:sample_field`).
+  (`src/magwave/fem2d/field.py:sample_field`). -- enforced-by: tests/test_adr_enforcement.py::test_adr0007_axis_regularity_is_pinned
 
 ### 2. Element quadrature, matrix, and convergence
 
@@ -129,7 +129,7 @@ Formulating `H = H_s - grad Omega` is **rejected for Stage 1 and deferred rather
   in Tier 2, `Omega` becomes preferable in steel/air assemblies because it uses a single scalar
   unknown in 3-D and avoids differentiating discontinuous `1/mu` across steel interfaces.
 - **Trigger for adopting `Omega`:** introducing 3-D permeable steel assemblies (where 3-D vector
-  `A` requires 3 edge DOFs + gauging) or strong `mu`-jump interface accuracy issues in M5.2+.
+  `A` requires 3 edge DOFs + gauging) or strong `mu`-jump interface accuracy issues in M5.2+. -- prose-only: a trigger for a future design change; it states the condition under which the formulation would be revisited, not a property the code holds today.
 
 ### 7. Accuracy certification vs research-owned tolerances
 
@@ -138,10 +138,10 @@ Formulating `H = H_s - grad Omega` is **rejected for Stage 1 and deferred rather
 and corpus accuracy report (`magwave bench --engine fem2d --report-accuracy`) both pass well below
 `1e-2`:
 
-- **Validation gate (`tests/test_fem2d_validation.py`):**
+- **Validation gate (`tests/test_fem2d_validation.py`):** -- enforced-by: tests/test_fem2d_validation.py::test_solenoid_on_axis_1pct_gate
   - Solenoid: `3.1142e-03` at `h = 1e-3` (8 673 nodes, `0.0393 s`) -> `6.0207e-04` at `h = 5e-4` (22 119 nodes, `0.0839 s`).
   - Cylinder: `4.3501e-03` at `h = 1e-3` (4 902 nodes, `0.0125 s`) -> `1.5396e-03` at `h = 5e-4` (11 610 nodes, `0.0376 s`).
-- **Frozen corpus (`magwave bench --engine fem2d --report-accuracy`):**
+- **Frozen corpus (`magwave bench --engine fem2d --report-accuracy`):** -- prose-only: records a run of the frozen corpus; the corpus itself is re-checked by tests/test_benchmarks.py, and the 27/27 skip count and 8.23e-03 worst error are outputs of that run, not a rule.
   - 27/27 skipped under research tolerances (`1e-12` to `1e-4`), 9/9 axisymmetric cases measured
     within `1.00e-02` certified accuracy with worst relative error `8.23e-03` (`cylinder_axis_outside_Bz`).
 
@@ -217,10 +217,11 @@ keeping `A_phi = 0` on the symmetry axis `r = 0` via symmetric elimination in
 - **Exactness in free space / air (`mu_r = 1.0`):** Because `A_phi = MU0 * H_0 * r / 2` lies in the
   P1 finite-element space, the air-only sphere (`mu_r = 1.0` at `h = 6.25e-4` m) reproduces
   `MU0 * H_0 = 1.256637061436e-02` T to `7.413e-14` relative and matches the no-permeable solve
-  to `7.620e-14` relative.
+  to `7.620e-14` relative. -- enforced-by: tests/test_fem2d_permeable.py::test_air_only_sphere_reproduces_the_uniform_field
 - **Far-field truncation estimate:** The induced dipole perturbation of a sphere of radius `R`
   decays as `(R / r)^3`. With `l_max = 2R` and default `far_field_factor = 5.0`, the outer boundary
-  sits at `11 R`, so `(R / 11R)^3 ~ 7.5e-4` (< 0.1 %). Measured sensitivity at `h = 1.5625e-4` m:
+  sits at `11 R`, so `(R / 11R)^3 ~ 7.5e-4` (< 0.1 %). Measured sensitivity at `h = 1.5625e-4` m
+  is tabulated below. -- prose-only: an error estimate derived from the dipole decay and evidenced by the table above; the shipped default is a constant, and falsifying the estimate means re-running the table, not asserting a property.
 
 | `far_field_factor` | Nodes | Elements | Computed `B_z` (T) | Rel. err vs analytic | Solve wall time |
 |---:|---:|---:|---:|---:|---:|
@@ -239,7 +240,7 @@ truncation is well below the `5.79e-3` staircase discretisation floor at `R/64`.
   pointing to `Tier 1 stage 2 (M5.2)` (`fem2d`) and producing zero numeric samples.
 - **Deferred to Stage B (not implemented here):** nonlinear `B(H)` curve evaluation and
   differentiation, fixed-point / Newton-Raphson iteration, CAD body meshing for `permeable_solid`
-  manifests, and external Elmer cross-comparison.
+  manifests, and external Elmer cross-comparison. -- prose-only: scope note for Stage A, superseded by Appendix B: the nonlinear B(H) path it defers is implemented and tested in tests/test_fem2d_nonlinear.py and tests/test_materials_nonlinear.py, so asserting the deferral today would assert the opposite of the shipped code.
 
 ## Appendix B — M5.2 stage B: nonlinear B–H and Newton
 
@@ -263,14 +264,14 @@ non-monotone `H` or `B` tables loudly without sorting or dropping points):
 - **Below the first non-zero table point (`0 <= |B| < B_1`):** linear from the origin at shipped
   `mu_r`, `H(|B|) = |B| / (MU0 * mu_r)` on `[0, 0.9 * B_1]` (`0.009 T` for `steel-team20`), joined
   via a monotone `C^1` Hermite cubic bridge on `(0.9 * B_1, B_1)` to `(B_1, H_1, H'(B_1))` when
-  rounded `mu_r` differs slightly from `B_1 / (MU0 * H_1)`.
+  rounded `mu_r` differs slightly from `B_1 / (MU0 * H_1)`. -- enforced-by: tests/test_materials_nonlinear.py::test_below_first_point_is_linear_from_origin
 - **Above the last table point (`|B| > B_last = 2.30 T`):** requires `saturation_B` (`Ms = 2.16 T`
   for `steel-team20`; `ValueError` naming material and field if `None`). Rather than extending the last
   table segment's finite permeability slope (which for TEAM 20 is `~1.59 * MU0` and would delay
   physical saturation indefinitely), the curve approaches the physical saturation asymptote
   `B = MU0 * H + Ms` (`H = (|B| - Ms) / MU0`, `dB/dH = MU0`) via a monotone `C^1` Hermite bridge on
   `(2.30, 2.388938) T` (bridging the `-23.6 kA/m` offset jump cleanly so Newton line search never
-  stalls across `2.30 T`), and evaluates `H = (|B| - Ms) / MU0` exactly for `|B| >= 2.388938 T`.
+  stalls across `2.30 T`), and evaluates `H = (|B| - Ms) / MU0` exactly for `|B| >= 2.388938 T`. -- enforced-by: tests/test_materials_nonlinear.py::test_above_last_point_slope_tends_to_mu0
 
 ### B.2 Consistent tangent Newton–Raphson and Armijo backtracking
 

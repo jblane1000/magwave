@@ -42,42 +42,42 @@ be surfaced in the install docs.
 ### Capability (measured against the FRs)
 
 - **FR-010 AC:** three-body STEP round-trip returned per-body volumes matching closed-form
-  arithmetic to `2.2e-14`, `0`, `2.3e-16` relative — against a `1e-3` gate.
+  arithmetic to `2.2e-14`, `0`, `2.3e-16` relative — against a `1e-3` gate. -- prose-only: records a one-off 2026-11-19 measurement from a throwaway venv; the round-trip behaviour it evidences is covered by test_cad_import.py::test_merged_assembly_regression_step, and the 2.2e-14 figure cannot be re-derived without the original STEP bodies.
 - **FR-011, the trap:** a naive `STEPControl_Reader` + `OneShape` read of that three-body file
   returned **one** solid of `1948.761 mm³` — the sum. Three parts merged silently. Reading
   through XCAF and recursing the product tree returns the correct three bodies. The regression
-  test for FR-011 must be exactly this merged assembly.
+  test for FR-011 must be exactly this merged assembly. -- enforced-by: tests/test_cad_import.py::test_merged_assembly_regression_step
 - **FR-011, defect detection:** `ShapeAnalysis_Shell` reports `HasFreeEdges` true for a
-  5-of-6-face open shell and false for the closed solid. Usable, real data for the manifest.
+  5-of-6-face open shell and false for the closed solid. Usable, real data for the manifest. -- enforced-by: tests/test_cad_import.py::test_open_shell_produces_defect_and_closed_solid_produces_none
 - **FR-013, names:** 2 of 3 body names survived an XCAF round-trip; one returned as `SOLID`.
-  Name fidelity is writer-dependent and must not be assumed.
+  Name fidelity is writer-dependent and must not be assumed. -- enforced-by: tests/test_cad_import.py::test_step_name_fallback_records_unnamed_body_and_none
 - **IGES is materially weaker than STEP:** written fine, but read back as **0 solids**, even
   after `ShapeFix`, while the healed volume was exactly right (384.0000 mm³) — the geometry
-  arrives as faces and needs sewing plus solid reconstruction.
+  arrives as faces and needs sewing plus solid reconstruction. -- enforced-by: tests/test_cad_import.py::test_iges_best_effort_import
 - **gmsh as a STEP reader is rejected:** the pip wheel needs `libXft.so.2` (absent on the
   mainserver: 0 matches), and ADR-0002 already forbids importing gmsh in-process. It stays an
-  external, containerised tool.
+  external, containerised tool. -- prose-only: records why an option was rejected; nothing in the tree reads STEP through gmsh, and the process boundary that would forbid it is already enforced by the licence-boundary check tagged on the ADR-0002 constraint.
 
 ## Decision
 
 1. **`magwave[step]` extra = `cadquery-ocp`, pinned.** Dependency only. STEP is the primary
    import format; IGES is **best-effort** and the manifest must state whether it was healed to
-   a solid.
+   a solid. -- enforced-by: tests/test_adr_enforcement.py::test_adr0006_step_extra_is_pinned
 2. **`magwave[mesh]` extra = `trimesh`.** STL/OBJ/PLY/3MF/GLB path with no OCCT at all, so a
-   user with only STL pays ~15 MB, not 1.2 GB.
+   user with only STL pays ~15 MB, not 1.2 GB. -- enforced-by: tests/test_adr_enforcement.py::test_adr0006_mesh_extra_is_trimesh
 3. **Core stays `numpy` + `magpylib`.** Importing `magwave` must not load OCP, trimesh or Qt.
-   Both CAD paths are lazy, mirroring the GUI rule.
+   Both CAD paths are lazy, mirroring the GUI rule. -- enforced-by: tests/test_cad_import.py::test_core_stays_clean_on_cad_import
 4. **The import manifest is the interface.** Both paths emit the same body list (name,
    volume, bbox, solids count, defects, role). M4's tests are written against the manifest, not
    against OCP — so OCP can later be moved behind a `magwave-cad` sidecar process without
-   rewriting the milestone.
+   rewriting the milestone. -- enforced-by: tests/test_adr_enforcement.py::test_adr0006_both_cad_paths_emit_the_same_manifest_fields
 5. **STEP reads must recurse the product tree.** A single-shape read is a defect, not a
-   shortcut; the merged-assembly case is a regression test.
+   shortcut; the merged-assembly case is a regression test. -- enforced-by: tests/test_cad_import.py::test_merged_assembly_regression_step
 6. **NOTICE must name Open CASCADE Technology, its LGPL-2.1 + exception, and ship the OCCT
-   licence text.** The wheel does not carry it.
+   licence text.** The wheel does not carry it. -- prose-only: NOTICE names OCCT and its licence, but the OCCT licence text it says ships under docs/licenses/ is absent from the tree; a test asserting the shipped text would be red until the release paperwork exists, so this is a defect to fix, not a tag to fake.
 7. **We depend, we do not distribute.** `cadquery_ocp.libs/` must never be vendored into a
    wheel, sdist, Docker image or one-click installer that we publish. If a bundled installer is
-   ever built, LGPL §6 relinking obligations become ours and this ADR must be revisited first.
+   ever built, LGPL §6 relinking obligations become ours and this ADR must be revisited first. -- enforced-by: tests/test_adr_enforcement.py::test_adr0006_no_vendored_occt_libraries
 
 ## Consequences
 

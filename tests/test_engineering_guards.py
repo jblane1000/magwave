@@ -214,3 +214,231 @@ def test_mapper_reads_a_tag_on_a_continuation_line(tmp_path):
     payload = json.loads(_run([str(MAPPER), "--root", str(tmp_path), "--json"]).stdout)
     assert payload["enforced"] == 1
     assert payload["untagged"] == 0
+
+
+def test_mapper_prose_only_with_a_reason_is_not_untagged(tmp_path):
+    """Breaks if a valid prose-only marker is still counted as untagged or fails --strict."""
+    _write_adr(
+        tmp_path,
+        "0006-demo.md",
+        "# Demo\n\n"
+        "- **Step rule.** Explanation. -- prose-only: needs real STEP bodies; fixtures do not exist\n",
+    )
+    proc = _run([str(MAPPER), "--root", str(tmp_path), "--json"])
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["prose_only"] == 1
+    assert payload["untagged"] == 0
+    assert payload["enforced"] == 0
+    assert payload["dangling"] == []
+    assert payload["prose_only_items"][0]["reason"] == (
+        "needs real STEP bodies; fixtures do not exist"
+    )
+
+    strict = _run([str(MAPPER), "--root", str(tmp_path), "--strict"])
+    assert strict.returncode == 0, strict.stdout + strict.stderr
+
+
+def test_mapper_prose_only_without_a_reason_is_untagged(tmp_path):
+    """Breaks if an empty or punctuation-only prose-only marker is accepted as valid."""
+    for idx, marker in enumerate(["prose-only:", "prose-only:   ", "prose-only: **"]):
+        case_dir = tmp_path / f"case_{idx}"
+        _write_adr(
+            case_dir,
+            "0007-demo.md",
+            f"# Demo\n\n- **Bare marker.** Explanation. -- {marker}\n",
+        )
+        proc = _run([str(MAPPER), "--root", str(case_dir), "--json"])
+        assert proc.returncode == 0, proc.stderr
+        payload = json.loads(proc.stdout)
+        assert payload["untagged"] == 1, marker
+        assert payload["prose_only"] == 0, marker
+
+        strict = _run([str(MAPPER), "--root", str(case_dir), "--strict"])
+        assert strict.returncode == 1, marker
+
+
+def test_mapper_prose_only_marker_on_a_continuation_line(tmp_path):
+    """Breaks if the continuation window fails to scan prose-only markers on following lines."""
+    _write_adr(
+        tmp_path,
+        "0008-demo.md",
+        "# Demo\n\n"
+        "- **Wrapped rule.** Explanation that wraps across lines\n"
+        "  before naming its status. -- prose-only: requires human design review\n",
+    )
+    proc = _run([str(MAPPER), "--root", str(tmp_path), "--json"])
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["prose_only"] == 1
+    assert payload["untagged"] == 0
+    assert payload["prose_only_items"][0]["reason"] == "requires human design review"
+
+
+def test_mapper_dangling_tag_still_exits_one(tmp_path):
+    """Breaks if a prose-only marker rescues a dangling enforced-by reference on the same rule."""
+    _write_adr(
+        tmp_path,
+        "0009-demo.md",
+        "# Demo\n\n"
+        "- **Broken claim.** -- enforced-by: tests/test_missing.py::test_nope "
+        "-- prose-only: human review excuse\n",
+    )
+    proc = _run([str(MAPPER), "--root", str(tmp_path), "--json"])
+    assert proc.returncode == 1
+    payload = json.loads(proc.stdout)
+    assert len(payload["dangling"]) == 1
+    assert payload["prose_only"] == 0
+    assert payload["enforced"] == 0
+    assert payload["untagged"] == 0
+
+
+def test_mapper_counts_add_up_on_this_repository():
+    """Breaks if any constraint is dropped or double-counted across states on the real tree."""
+    proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    payload = json.loads(proc.stdout)
+    assert (
+        payload["enforced"] + payload["untagged"] + payload["prose_only"] + len(payload["dangling"])
+        == payload["constraints"]
+    )
+    for row in payload["per_adr"]:
+        assert (
+            row["enforced"] + row["untagged"] + row["prose_only"] + row["dangling"]
+            == row["constraints"]
+        ), row
+
+
+def test_mapper_states_are_disjoint_on_a_mixed_tree(tmp_path):
+    """Breaks if enforced, untagged, prose-only, and dangling states overlap or miscount."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_ok.py").write_text("def test_real():\n    pass\n", encoding="utf-8")
+    _write_adr(
+        tmp_path,
+        "0010-demo.md",
+        "# Demo\n\n"
+        "- **Enforced.** -- enforced-by: tests/test_ok.py::test_real\n"
+        "- **Untagged.** No marker at all.\n"
+        "- **Prose-only.** -- prose-only: needs manual inspection\n"
+        "- **Dangling.** -- enforced-by: tests/test_ok.py::test_missing\n"
+        "- **Empty prose-only.** -- prose-only:\n",
+    )
+    proc = _run([str(MAPPER), "--root", str(tmp_path), "--json"])
+    assert proc.returncode == 1
+    payload = json.loads(proc.stdout)
+    assert (
+        payload["enforced"],
+        payload["untagged"],
+        payload["prose_only"],
+        len(payload["dangling"]),
+    ) == (1, 2, 1, 1)
+    assert payload["constraints"] == 5
+    assert len(payload["untagged_items"]) == 2
+    assert len(payload["prose_only_items"]) == 1
+    row = payload["per_adr"][0]
+    assert (row["enforced"], row["untagged"], row["prose_only"], row["dangling"]) == (1, 2, 1, 1)
+    assert row["constraints"] == 5
+
+
+def test_mapper_list_prose_only_prints_the_reason(tmp_path):
+    """Breaks if --list-prose-only omits the reason text for prose-only constraints."""
+    _write_adr(
+        tmp_path,
+        "0011-demo.md",
+        "# Demo\n\n"
+        "- **Step rule.** Explanation. -- prose-only: needs real STEP bodies; fixtures do not exist\n",
+    )
+    proc = _run([str(MAPPER), "--root", str(tmp_path), "--list-prose-only"])
+    assert proc.returncode == 0, proc.stderr
+    assert "needs real STEP bodies; fixtures do not exist" in proc.stdout
+
+
+def test_mapper_enforced_by_wins_over_prose_only(tmp_path):
+    """Breaks if a prose-only marker overrides a valid enforced-by link on the same constraint."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_ok.py").write_text("def test_real():\n    pass\n", encoding="utf-8")
+    _write_adr(
+        tmp_path,
+        "0012-demo.md",
+        "# Demo\n\n"
+        "- **Both markers.** -- enforced-by: tests/test_ok.py::test_real "
+        "-- prose-only: human review excuse\n",
+    )
+    proc = _run([str(MAPPER), "--root", str(tmp_path), "--json"])
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["enforced"] == 1
+    assert payload["prose_only"] == 0
+    assert payload["untagged"] == 0
+
+
+def test_mapper_reads_a_tag_at_the_end_of_a_long_bullet(tmp_path):
+    """Breaks if the continuation window stops before the end of a bullet that wraps past three lines."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_long.py").write_text(
+        "def test_tail() -> None:\n    pass\n", encoding="utf-8"
+    )
+    _write_adr(
+        tmp_path,
+        "0013-demo.md",
+        "# Demo\n\n"
+        "- **A rule that wraps for six lines** because the sentence keeps explaining itself\n"
+        "  and does not finish quickly, which is normal for a rule that carries its own\n"
+        "  measured numbers, a parenthetical qualification, and a reference to another\n"
+        "  document, so the marker sits at the end of the wrapped bullet rather than\n"
+        "  interrupting the sentence in the middle. -- enforced-by: "
+        "tests/test_long.py::test_tail\n",
+    )
+    payload = json.loads(_run([str(MAPPER), "--root", str(tmp_path), "--json"]).stdout)
+    assert payload["enforced"] == 1
+    assert payload["untagged"] == 0
+
+
+def test_mapper_does_not_borrow_a_tag_across_a_blank_line(tmp_path):
+    """Breaks if the window runs past a paragraph break and steals the next paragraph's tag."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_p.py").write_text(
+        "def test_other() -> None:\n    pass\n", encoding="utf-8"
+    )
+    _write_adr(
+        tmp_path,
+        "0014-demo.md",
+        "# Demo\n\n"
+        "- **Untagged rule.** Nothing checks this.\n"
+        "\n"
+        "  A following paragraph mentions -- enforced-by: tests/test_p.py::test_other\n",
+    )
+    payload = json.loads(_run([str(MAPPER), "--root", str(tmp_path), "--json"]).stdout)
+    assert payload["untagged"] == 1
+    assert payload["enforced"] == 0
+
+
+def test_mapper_does_not_borrow_the_next_constraints_tag(tmp_path):
+    """Breaks if the window continues into the next constraint line and steals its marker."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_q.py").write_text(
+        "def test_next() -> None:\n    pass\n", encoding="utf-8"
+    )
+    _write_adr(
+        tmp_path,
+        "0015-demo.md",
+        "# Demo\n\n"
+        "- **Untagged rule.** Nothing checks this.\n"
+        "- **Tagged rule.** Checked. -- enforced-by: tests/test_q.py::test_next\n",
+    )
+    payload = json.loads(_run([str(MAPPER), "--root", str(tmp_path), "--json"]).stdout)
+    assert payload["untagged"] == 1
+    assert payload["enforced"] == 1
+
+
+def test_mapper_counts_on_this_tree():
+    """Breaks if any ADR constraint count drifts from the tagged repository state."""
+    # Pinned repository ADR constraint counts after triaging ADRs 0006-0009.
+    proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["constraints"] == 91
+    assert payload["enforced"] == 68
+    assert payload["untagged"] == 0
+    assert payload["prose_only"] == 23
+    assert payload["dangling"] == []

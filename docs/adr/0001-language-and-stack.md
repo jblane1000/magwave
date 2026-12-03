@@ -11,9 +11,9 @@ laptop, not a cluster. Contributions should be approachable by students and by t
 
 ## Decision
 
-- **Python ≥ 3.11** for everything. numpy/scipy for numerics, Magpylib for the analytic tier.
-- **PySide6 (Qt 6) + PyVista** for the desktop UI; the core must import without Qt (FR-062).
-- **Packaging** with `pyproject.toml` (PEP 621), `uv` for local workflows, GitHub Actions for CI.
+- **Python ≥ 3.11** for everything. numpy/scipy for numerics, Magpylib for the analytic tier. -- enforced-by: tests/test_adr_enforcement.py::test_adr0001_python_floor_and_core_numerics
+- **PySide6 (Qt 6) + PyVista** for the desktop UI; the core must import without Qt (FR-062). -- enforced-by: tests/test_adr_enforcement.py::test_adr0001_core_imports_without_qt
+- **Packaging** with `pyproject.toml` (PEP 621), `uv` for local workflows, GitHub Actions for CI. -- enforced-by: tests/test_adr_enforcement.py::test_adr0001_packaging_is_pep621_and_ci_gated (`uv` is a local developer workflow with no artefact in the tree, so the test covers the packaging format and the CI gate, not the uv usage)
 
 ## Consequences
 
