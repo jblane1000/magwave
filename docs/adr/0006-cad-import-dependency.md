@@ -74,7 +74,9 @@ be surfaced in the install docs.
 5. **STEP reads must recurse the product tree.** A single-shape read is a defect, not a
    shortcut; the merged-assembly case is a regression test. -- enforced-by: tests/test_cad_import.py::test_merged_assembly_regression_step
 6. **NOTICE must name Open CASCADE Technology, its LGPL-2.1 + exception, and ship the OCCT
-   licence text.** The wheel does not carry it. -- prose-only: NOTICE names OCCT and its licence, but the OCCT licence text it says ships under docs/licenses/ is absent from the tree; a test asserting the shipped text would be red until the release paperwork exists, so this is a defect to fix, not a tag to fake.
+   licence text.** The wheel does not carry it. The terms ship in `docs/licenses/` in the source
+   distribution; the wheel carries MagWave's own `LICENSE` and `NOTICE` under `dist-info/licenses/`
+   and no OCCT binaries. OCCT itself is not redistributed by us. -- enforced-by: tests/test_release_paperwork.py::test_notice_paths_resolve_to_real_files
 7. **We depend, we do not distribute.** `cadquery_ocp.libs/` must never be vendored into a
    wheel, sdist, Docker image or one-click installer that we publish. If a bundled installer is
    ever built, LGPL §6 relinking obligations become ours and this ADR must be revisited first. -- enforced-by: tests/test_adr_enforcement.py::test_adr0006_no_vendored_occt_libraries
@@ -85,6 +87,6 @@ be surfaced in the install docs.
 - 1.2 GB is added to any environment that takes the `step` extra; the docs must say so, and the
   `mesh` extra exists for users who cannot pay it.
 - The licence gate (`tools/check_licence_boundary.py`) keeps forbidding gmsh/Elmer in `src/`;
-  OCP is Apache-2.0 at the metadata level and does not trip it, but the NOTICE obligation is
-  manual and must be checked at release.
+  OCP is Apache-2.0 at the metadata level and does not trip it; the NOTICE obligation is enforced
+  by tests/test_release_paperwork.py.
 - IGES users get a worse experience than STEP users, stated plainly rather than hidden.

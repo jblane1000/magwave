@@ -8,3 +8,6 @@ include tools/*.py
 
 # Include example case files referenced by docs and packaging acceptance checks.
 include examples/*.json
+
+# Include the vendored third-party licence texts promised by NOTICE (ADR 0006, item 6).
+recursive-include docs/licenses *
