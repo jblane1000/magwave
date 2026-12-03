@@ -374,12 +374,12 @@ def test_mapper_enforced_by_wins_over_prose_only(tmp_path):
 
 def test_mapper_counts_on_this_tree():
     """Breaks if any ADR constraint count drifts from the tagged repository state."""
-    # Pinned repository ADR constraint counts after tagging ADRs 0001-0004 and 0010.
+    # Pinned repository ADR constraint counts after triaging ADRs 0006-0009.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
     assert payload["constraints"] == 91
-    assert payload["enforced"] == 35
-    assert payload["untagged"] == 54
-    assert payload["prose_only"] == 2
+    assert payload["enforced"] == 68
+    assert payload["untagged"] == 0
+    assert payload["prose_only"] == 23
     assert payload["dangling"] == []
