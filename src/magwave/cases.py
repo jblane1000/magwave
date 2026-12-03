@@ -95,6 +95,7 @@ SUPPORTED_EXPECTED_UNITS: tuple[str, ...] = ("N", "T", "mN", "mT")
 
 FRAME_AXES: tuple[str, ...] = ("x", "y", "z")
 SUPPORTED_FRAME_AXES: tuple[str, ...] = ("z",)
+SYMMETRIES: tuple[str, ...] = ("axisymmetric", "none")
 
 MAGNET_DIMS: dict[str, tuple[str, ...]] = {
     "cuboid": ("size_x", "size_y", "size_z"),
@@ -262,6 +263,13 @@ def _validate_frame_axis(value: Any, where: str) -> str:
     return axis
 
 
+def _validate_symmetry(value: Any, where: str) -> str:
+    sym = _text(value, where)
+    if sym not in SYMMETRIES:
+        _fail(where, f"expected one of {list(SYMMETRIES)}, got {sym!r}")
+    return sym
+
+
 # --------------------------------------------------------------------------------------
 # units and frame declarations
 # --------------------------------------------------------------------------------------
@@ -318,26 +326,33 @@ class FrameSpec:
 
     axis: str = "z"
     datum_face: str = ""
+    symmetry: str = "axisymmetric"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "axis", _validate_frame_axis(self.axis, "case.frame.axis"))
         object.__setattr__(
             self, "datum_face", _optional_name(self.datum_face, "case.frame.datum_face")
         )
+        object.__setattr__(
+            self, "symmetry", _validate_symmetry(self.symmetry, "case.frame.symmetry")
+        )
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"axis": self.axis}
         if self.datum_face:
             payload["datum_face"] = self.datum_face
+        if self.symmetry != "axisymmetric":
+            payload["symmetry"] = self.symmetry
         return _sorted(payload)
 
     @classmethod
     def from_dict(cls, data: Any, where: str = "case.frame") -> FrameSpec:
         doc = _mapping(data, where)
-        _keys(doc, where, ("axis",), ("datum_face",))
+        _keys(doc, where, ("axis",), ("datum_face", "symmetry"))
         return cls(
             axis=_validate_frame_axis(doc["axis"], f"{where}.axis"),
             datum_face=_optional_name(doc.get("datum_face", ""), f"{where}.datum_face"),
+            symmetry=_validate_symmetry(doc.get("symmetry", "axisymmetric"), f"{where}.symmetry"),
         )
 
 

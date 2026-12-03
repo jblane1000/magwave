@@ -368,6 +368,17 @@ class Fem2dEngine:
 
     def validate(self, case: Case) -> list[Problem]:
         """Validate ``case`` against Tier 1 capabilities, materials and accuracy."""
+        if case.frame.symmetry != "axisymmetric":
+            value = case.frame.symmetry
+            return [
+                Problem(
+                    E_NOT_AXISYMMETRIC,
+                    f"{case.name}: case declares frame.symmetry={value!r}; "
+                    "Fem2dEngine solves the axisymmetric A_phi problem only (r, z, A_phi). "
+                    "Declare symmetry 'axisymmetric' or run --engine elmer for a fully 3D case.",
+                    "error",
+                )
+            ]
         problems: list[Problem] = []
         temp_c = _effective_temperature_c(case)
 

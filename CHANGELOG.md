@@ -8,6 +8,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **Optional `frame.symmetry` case declaration (`magwave.cases`, `magwave.validate`, `Fem2dEngine`)**: added `SYMMETRIES = ("axisymmetric", "none")` and `FrameSpec.symmetry` (omitted from `to_dict()` when `"axisymmetric"` so existing cases and benchmarks round-trip unchanged); `Fem2dEngine.validate()` refuses `symmetry != "axisymmetric"` with `E_NOT_AXISYMMETRIC`.
+- **Tier 2 Elmer 3D adapter plumbing (`magwave.engines.elmer`, `--engine elmer`, ADR 0014)**: added Docker subprocess runtime helpers (shared with `tools/elmer_permeable.py`), deterministic pure-Python box and all-hex O-grid mesh writers with canonical boundary faces, 3D `WhitneyAVSolver` + Lagrange-gauge SIF builders, appended-binary VTU vector reader, pinned `ElmerSolver <version>; image <ref>@<digest>` provenance, and CLI wiring for `run` (including `--dry-run`) and `solve` while refusing `--element-size`, `--max-iterations`, `--grid`, `--points`, and `--format`.
+
 ### Changed
 
 ### Fixed
