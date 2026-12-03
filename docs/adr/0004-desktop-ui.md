@@ -11,7 +11,7 @@ engine — three new failure domains before the first field plot.
 
 ## Decision
 
-- **PySide6 + PyVista** desktop application; PyVista gives VTK-quality 3D with Python-level ergonomics.
+- **PySide6 + PyVista** desktop application; PyVista gives VTK-quality 3D with Python-level ergonomics. -- enforced-by: tests/test_adr_enforcement.py::test_adr0004_gui_stack_is_pyside6_and_pyvista
 - CLI and Python API are first-class and complete: the GUI is a client of the same API, never the only path.
 - No web UI in v1. If a browser front end is ever wanted, it talks to the API, not to the solver directly.
 

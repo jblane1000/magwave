@@ -372,15 +372,14 @@ def test_mapper_enforced_by_wins_over_prose_only(tmp_path):
     assert payload["untagged"] == 0
 
 
-def test_mapper_current_tree_counts_are_the_legacy_numbers():
-    """Breaks if the tool change alone alters any constraint counts on the current repository."""
-    # Pin that splitting untagged vs prose-only moves no numbers on this tree; expected to be
-    # updated in the same commit that first adds a prose-only marker to an ADR.
+def test_mapper_counts_on_this_tree():
+    """Breaks if any ADR constraint count drifts from the tagged repository state."""
+    # Pinned repository ADR constraint counts after tagging ADRs 0001-0004 and 0010.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
     assert payload["constraints"] == 91
-    assert payload["enforced"] == 26
-    assert payload["untagged"] == 65
-    assert payload["prose_only"] == 0
+    assert payload["enforced"] == 35
+    assert payload["untagged"] == 54
+    assert payload["prose_only"] == 2
     assert payload["dangling"] == []
