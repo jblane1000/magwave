@@ -438,7 +438,7 @@ def test_mapper_counts_on_this_tree():
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
     assert payload["constraints"] == 91
-    assert payload["enforced"] == 68
+    assert payload["enforced"] == 69
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 23
+    assert payload["prose_only"] == 22
     assert payload["dangling"] == []

@@ -14,7 +14,9 @@ Third-party components used at runtime and their licences:
 - OpenCASCADE via OCP — LGPL-2.1 with the Open CASCADE Exception v1.0 (optional, STEP/IGES import).
   Installed as a separate Python package (`cadquery-ocp`); OCCT ships as individual shared
   libraries that remain replaceable, and MagWave does not bundle or redistribute them.
-  The OCCT licence text is shipped with each release under `docs/licenses/`.
+  The OCCT terms ship with each release in the source distribution as
+  `docs/licenses/occt-LGPL-2.1.txt` and `docs/licenses/occt-exception-1.0.txt`. The wheel carries
+  MagWave's own `LICENSE` and `NOTICE` under `dist-info/licenses/` and no OCCT binaries.
   See docs/adr/0006-cad-import-dependency.md.
 
 External programs invoked as separate processes (NOT linked, NOT distributed with MagWave):
