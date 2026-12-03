@@ -34,6 +34,7 @@ from .cases import (
     SUPPORTED_FORCE_UNITS,
     SUPPORTED_FRAME_AXES,
     SUPPORTED_LENGTH_UNITS,
+    SYMMETRIES,
     Case,
     CaseError,
     _expected_quantity_kind,
@@ -215,7 +216,7 @@ def _validate_frame(data: Mapping[str, Any], errors: list[ValidationError]) -> N
     if not isinstance(raw, Mapping):
         _add(errors, where, f"expected a JSON object, got {type(raw).__name__}")
         return
-    _check_keys(raw, where, ("axis",), ("datum_face",), errors)
+    _check_keys(raw, where, ("axis",), ("datum_face", "symmetry"), errors)
     if "axis" in raw:
         axis = _check_text(raw["axis"], f"{where}.axis", errors)
         if axis is not None:
@@ -238,6 +239,14 @@ def _validate_frame(data: Mapping[str, Any], errors: list[ValidationError]) -> N
             f"{where}.datum_face",
             f"expected a string, got {type(raw['datum_face']).__name__}",
         )
+    if "symmetry" in raw:
+        sym = _check_text(raw["symmetry"], f"{where}.symmetry", errors)
+        if sym is not None and sym not in SYMMETRIES:
+            _add(
+                errors,
+                f"{where}.symmetry",
+                f"expected one of {list(SYMMETRIES)}, got {sym!r}",
+            )
 
 
 def _check_required_name(doc: Mapping[str, Any], where: str, errors: list[ValidationError]) -> str:

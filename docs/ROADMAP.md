@@ -24,16 +24,14 @@ As of 2026-12-02:
 | M0–M4 | closed |
 | M5 | closed; every stage delivered (M5.4b not adopted, recorded as superseded history in ADR 0009) |
 | M6 | **released**: v0.1.0 tagged 2026-11-29, v0.1.1 tagged 2026-12-01 (universal `py3-none-any` wheel plus sdist on the GitHub release; the Windows CI job installs the built wheel and drives `--version`, `validate`, `solve` and `bench` through the console script) |
-| M7 | next, not started |
+| M7 | Phase A1 (adapter plumbing, uniform field, loop) delivered on `feat/m7-phase-a1`; Phase A2 (permeable bodies, nonlinearity, TEAM 20) pending |
 
 One M6 criterion is outstanding and is recorded here rather than claimed as met. PRD §9.5 asks for the
 first-run walkthrough to be performed by a second person or on a fresh VM. The fresh-VM leg is done
 and evidenced; the second-person leg has not been performed, and both v0.1.0 and v0.1.1 shipped
 without it.
 
-M7 means an Elmer/NGSolve **adapter** plus a TEAM 20 case. The Elmer binaries are used today only as
-verification oracles for M5 gates (`tools/elmer_force.py`, `tools/elmer_permeable.py`); that is not
-the adapter and does not start M7.
+M7 Phase A1 (adapter plumbing, uniform field, and single-turn loop in air) is delivered on `feat/m7-phase-a1`; the loop closed form is met within the measured accuracy stated in the phase report (see `docs/briefs/m7-phase-a1-report.md`). Phase A2 keeps permeable bodies, nonlinear materials, and TEAM 20. The Elmer binaries in `tools/elmer_force.py` and `tools/elmer_permeable.py` remain M5 verification oracles.
 
 ### M5 stage detail
 

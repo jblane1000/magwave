@@ -38,6 +38,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from magwave.cases import Case, Coil, ExpectedValue, Magnet, Permeable, Probe  # noqa: E402
+from magwave.engines.elmer.runtime import (  # noqa: E402
+    ElmerUnavailableError,
+)
+from magwave.engines.elmer.runtime import (  # noqa: E402
+    ensure_docker_image as _ensure_docker_image,
+)
 from magwave.fem2d.engine import Fem2dEngine  # noqa: E402
 from magwave.materials import DemagCurve, load_library, load_magnet_library  # noqa: E402
 from magwave.units import MU0  # noqa: E402
@@ -66,10 +72,6 @@ KEEPER_LENGTH = 0.006
 KEEPER_Z_OFFSET = 0.013
 KEEPER_MAGWAVE_H = 5.0e-4
 LINEAR_RECOIL_GRADE = "N42-20C-LINEAR-RECOIL"
-
-
-class ElmerUnavailableError(RuntimeError):
-    """Raised when Docker or the Elmer image cannot be launched (mapped to exit code 3)."""
 
 
 @dataclass(frozen=True)
@@ -201,36 +203,6 @@ def _linear_recoil_params() -> tuple[float, float, float, DemagCurve]:
 
 def _one_line(text: str) -> str:
     return " ".join(text.strip().splitlines()) or "unknown error"
-
-
-def _ensure_docker_image(image: str, *, allow_pull: bool) -> None:
-    if shutil.which("docker") is None:
-        raise ElmerUnavailableError("docker binary not found on PATH")
-
-    inspect = subprocess.run(
-        ["docker", "image", "inspect", image],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if inspect.returncode == 0:
-        return
-
-    if not allow_pull:
-        reason = _one_line(inspect.stderr)
-        raise ElmerUnavailableError(
-            f"docker image {image!r} is not present locally ({reason}); "
-            "run with --allow-pull to fetch it"
-        )
-
-    pull = subprocess.run(
-        ["docker", "pull", image],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if pull.returncode != 0:
-        raise ElmerUnavailableError(f"docker pull {image!r} failed: {_one_line(pull.stderr)}")
 
 
 def _write_team20_hb_table(target: Path) -> None:

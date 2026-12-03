@@ -28,6 +28,7 @@ __all__ = [
     "E_CAD_MANIFEST_DEFECTS",
     "Capabilities",
     "ConvergenceInfo",
+    "ElmerEngine",
     "Engine",
     "EngineError",
     "Fem2dEngine",
@@ -51,4 +52,8 @@ def __getattr__(name: str) -> Any:
         from ..fem2d.engine import Fem2dEngine
 
         return Fem2dEngine
+    if name == "ElmerEngine":
+        import importlib
+
+        return importlib.import_module(".elmer", __name__).ElmerEngine
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

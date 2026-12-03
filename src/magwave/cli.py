@@ -12,7 +12,7 @@ Implemented:
   manifest roles, and mesh spec structurally only (no engine is checked; use
   ``magwave run CASE.json --engine ID --dry-run`` to pre-flight against an engine). Reports
   every defect found on stderr and exits 0 when valid or 1 when invalid.
-* ``magwave run CASE.json [--engine magpylib|fem2d] [--element-size METRES] [--results-dir DIR] [--dry-run]`` —
+* ``magwave run CASE.json [--engine magpylib|fem2d|elmer] [--element-size METRES] [--results-dir DIR] [--dry-run]`` —
   loads and validates the case, evaluates the case's own probes, writes the FR-002
   ``.results.json`` and ``.results.csv`` artefacts beside the case (or in ``DIR``), and
   prints a short human summary to stdout. With ``--dry-run``, checks whether the selected
@@ -23,10 +23,10 @@ Implemented:
   samples ``B`` on the requested points or grid with Tier 0 and writes CSV or JSON to
   ``PATH`` (or stdout by default / ``--out -``). Exit 0 on success, 1 on load/output-path
   error, 2 when the engine refuses the case.
-* ``magwave solve CASE.json [--engine magpylib|fem2d] [--element-size METRES] ...`` —
+* ``magwave solve CASE.json [--engine magpylib|fem2d|elmer] [--element-size METRES] ...`` —
   samples B on a grid/points with Tier 0 (FR-050), or evaluates the case probes with Tier 1
-  ``fem2d``. Exit 2 on a malformed case or one the engine cannot model.
-* ``magwave report CASE.json [--engine magpylib|fem2d] [--element-size METRES] [--out PATH|-]`` —
+  ``fem2d`` or Tier 2 ``elmer``. Exit 2 on a malformed case or one the engine cannot model.
+* ``magwave report CASE.json [--engine magpylib|fem2d|elmer] [--element-size METRES] [--out PATH|-]`` —
   evaluates a case and writes a deterministic Markdown report with provenance, probe table,
   corpus comparison, and a final JSON block (FR-053). Exit 1 if the case fails to load or
   the engine refuses it.
@@ -56,7 +56,7 @@ import numpy as np
 
 from . import __version__
 
-ENGINES = ("magpylib", "fem2d")
+ENGINES = ("magpylib", "fem2d", "elmer")
 FORMATS = ("csv", "json")
 SAMPLES_SCHEMA = "magwave.samples/1"
 #: Grid end points are inclusive when within this distance (metres) of the last step.
@@ -395,6 +395,10 @@ def _make_engine(
         if max_iterations is not None:
             kwargs["max_iterations"] = max_iterations
         return Fem2dEngine(**kwargs)  # type: ignore[arg-type]
+    if name == "elmer":
+        import importlib
+
+        return importlib.import_module(".engines.elmer", __package__).ElmerEngine()
     raise ValueError(f"unknown engine {name!r}")  # pragma: no cover - argparse choices
 
 
@@ -714,6 +718,56 @@ def _run_solve_fem2d(
         max_iterations=max_iterations,
         material_model=material_model,
     )
+    result = engine.solve(engine_case)
+    for problem in result.problems:
+        print(f"magwave solve: {problem}", file=sys.stderr)
+    _write_solve_results(
+        case_path,
+        case,
+        engine.capabilities(),
+        result.samples,
+        results_dir,
+        allow_cad_defects=allow_cad_defects,
+    )
+    for index, (probe, sample) in enumerate(zip(case.probes, result.samples, strict=True)):
+        point_text = ", ".join(repr(float(coord)) for coord in probe.point)
+        value = float(result.value(index, probe.component))
+        print(
+            f"probe #{index} ({point_text}) m  {probe.quantity}  {probe.component} = "
+            f"{value!r} {sample.unit}"
+        )
+    return 0
+
+
+def _run_solve_elmer(
+    case_path: str,
+    *,
+    results_dir: str | None = None,
+    allow_cad_defects: bool = False,
+) -> int:
+    from .engines.base import errors_in
+
+    case = _load_case_for_cli(case_path, "solve")
+    if case is None:
+        return 2
+    refused = _refuse_manifest_defects(case, "solve", allow=allow_cad_defects)
+    if refused is not None:
+        return refused
+    engine_case = _case_for_engine(case, allow_cad_defects)
+    engine = _make_engine("elmer")
+    problems = engine.validate(engine_case)
+    errors = errors_in(problems)
+    if errors:
+        capabilities = engine.capabilities()
+        print(
+            f"magwave solve: engine {capabilities.engine_id} {capabilities.engine_version} "
+            f"cannot solve case {case.name!r}:",
+            file=sys.stderr,
+        )
+        for problem in errors:
+            print(f"  {problem}", file=sys.stderr)
+        return 2
+    _validate_results_paths(case_path, results_dir)
     result = engine.solve(engine_case)
     for problem in result.problems:
         print(f"magwave solve: {problem}", file=sys.stderr)
@@ -1106,6 +1160,56 @@ def _run_run(
     return 0
 
 
+def _run_solve_elmer(
+    case_path: str,
+    *,
+    results_dir: str | None = None,
+    allow_cad_defects: bool = False,
+) -> int:
+    from .engines.base import errors_in
+
+    case = _load_case_for_cli(case_path, "solve")
+    if case is None:
+        return 2
+    refused = _refuse_manifest_defects(case, "solve", allow=allow_cad_defects)
+    if refused is not None:
+        return refused
+    engine_case = _case_for_engine(case, allow_cad_defects)
+    engine = _make_engine("elmer")
+    problems = engine.validate(engine_case)
+    errors = errors_in(problems)
+    if errors:
+        capabilities = engine.capabilities()
+        print(
+            f"magwave solve: engine {capabilities.engine_id} {capabilities.engine_version} "
+            f"cannot solve case {case.name!r}:",
+            file=sys.stderr,
+        )
+        for problem in errors:
+            print(f"  {problem}", file=sys.stderr)
+        return 2
+    _validate_results_paths(case_path, results_dir)
+    result = engine.solve(engine_case)
+    for problem in result.problems:
+        print(f"magwave solve: {problem}", file=sys.stderr)
+    _write_solve_results(
+        case_path,
+        case,
+        engine.capabilities(),
+        result.samples,
+        results_dir,
+        allow_cad_defects=allow_cad_defects,
+    )
+    for index, (probe, sample) in enumerate(zip(case.probes, result.samples, strict=True)):
+        point_text = ", ".join(repr(float(coord)) for coord in probe.point)
+        value = float(result.value(index, probe.component))
+        print(
+            f"probe #{index} ({point_text}) m  {probe.quantity}  {probe.component} = "
+            f"{value!r} {sample.unit}"
+        )
+    return 0
+
+
 def _run_export(
     case_path: str,
     points: np.ndarray,
@@ -1269,10 +1373,12 @@ def _dispatch(
             parser.error("export: a case JSON path is required")
         if args.json is not None:
             parser.error("export: --json applies to bench, validate, converge or import only")
-        if (args.engine or "magpylib") == "fem2d":
+        export_engine = args.engine or "magpylib"
+        if export_engine in ("fem2d", "elmer"):
+            label = "Fem2dEngine" if export_engine == "fem2d" else "ElmerEngine"
             print(
-                "magwave export: --grid and --points are not supported with --engine fem2d "
-                "(Fem2dEngine has no point sampler)",
+                f"magwave export: --grid and --points are not supported with --engine {export_engine} "
+                f"({label} has no point sampler)",
                 file=sys.stderr,
             )
             return 2
@@ -1316,6 +1422,25 @@ def _dispatch(
                 results_dir=args.results_dir,
                 allow_cad_defects=args.allow_cad_defects,
             )
+        if engine_name == "elmer":
+            if args.grid is not None or args.points is not None:
+                print(
+                    "magwave solve: --grid and --points are not supported with --engine elmer "
+                    "(ElmerEngine has no point sampler; omit --grid/--points to evaluate case probes)",
+                    file=sys.stderr,
+                )
+                return 2
+            if args.format is not None:
+                print(
+                    "magwave solve: --format is not supported with --engine elmer",
+                    file=sys.stderr,
+                )
+                return 2
+            return _run_solve_elmer(
+                args.case,
+                results_dir=args.results_dir,
+                allow_cad_defects=args.allow_cad_defects,
+            )
         if (args.grid is None) == (args.points is None):
             parser.error("solve: exactly one of --grid or --points is required")
         try:
@@ -1344,10 +1469,14 @@ def _dispatch(
             allow_cad_defects=args.allow_cad_defects,
         )
     if args.command == "converge":
-        if args.engine == "magpylib":
+        if args.engine in ("magpylib", "elmer"):
+            detail = (
+                "Tier 0 has no mesh"
+                if args.engine == "magpylib"
+                else "the Elmer adapter generates its own structured mesh"
+            )
             parser.error(
-                "converge: --engine magpylib is not supported (Tier 0 has no mesh); "
-                "use --engine fem2d"
+                f"converge: --engine {args.engine} is not supported ({detail}); use --engine fem2d"
             )
         if args.case is None:
             parser.error("converge: a case JSON path is required")
@@ -1462,6 +1591,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if element_size is not None:
         effective_engine = (args.engine or "fem2d") if args.command == "converge" else args.engine
+        if effective_engine == "elmer":
+            print(
+                f"magwave {args.command}: --element-size does not apply to --engine elmer "
+                "(the Elmer adapter generates its own structured mesh; the element size is an "
+                "engine parameter)",
+                file=sys.stderr,
+            )
+            return 1
         if (
             args.command not in ("run", "solve", "report", "converge")
             or effective_engine != "fem2d"
@@ -1472,6 +1609,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.max_iterations is not None:
         effective_engine = (args.engine or "fem2d") if args.command == "converge" else args.engine
+        if effective_engine == "elmer":
+            print(
+                f"magwave {args.command}: --max-iterations does not apply to --engine elmer "
+                "(the Elmer adapter configures its own linear solver iterations)",
+                file=sys.stderr,
+            )
+            return 1
         if (
             args.command not in ("bench", "run", "solve", "report", "converge")
             or effective_engine != "fem2d"
