@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 from ...units import MU0
@@ -194,6 +195,92 @@ Boundary Condition 1
   Name = "outer"
   AV {{e}} 1 = Real 0.0
   AV {{e}} 2 = Real 0.0
+  AV {{e}} 3 = Real 0.0
+End
+"""
+    )
+
+
+_SPHERE_SOLVER_BLOCK = _SOLVER_BLOCK.replace(
+    '  Variable = "AV"\n',
+    '  Variable = "AV"\n  Use Piola Transform = Logical True\n',
+    1,
+).replace(
+    '  Potential Variable = String "AV"\n',
+    '  Potential Variable = String "AV"\n  Use Piola Transform = Logical True\n',
+    1,
+)
+
+
+def sphere_uniform_field_sif(
+    *,
+    b0_z: float,
+    mu_r: float,
+    outer_boundary_ids: Sequence[int],
+    output_name: str,
+    mesh_dir: str = "mesh",
+    air_body_id: int = 1,
+    sphere_body_id: int = 2,
+) -> str:
+    """Build a 3D Elmer SIF deck for a linear permeable sphere in a uniform applied field."""
+    bids = list(outer_boundary_ids)
+    if not bids:
+        raise ValueError("outer_boundary_ids must not be empty")
+    if (
+        isinstance(mu_r, bool)
+        or not isinstance(mu_r, int | float)
+        or not math.isfinite(float(mu_r))
+        or float(mu_r) <= 0.0
+    ):
+        raise ValueError(f"mu_r must be finite and > 0, got {mu_r!r}")
+    if int(air_body_id) == int(sphere_body_id):
+        raise ValueError("air_body_id and sphere_body_id must be distinct")
+
+    bids_text = " ".join(str(bid) for bid in bids)
+    b0_expr = f"{float(b0_z):.17g}"
+    mu_r_expr = f"{float(mu_r):.17g}"
+    return (
+        _header_and_simulation(mesh_dir)
+        + f"""
+Body 1
+  Target Bodies(1) = {int(air_body_id)}
+  Name = "Air"
+  Equation = 1
+  Material = 1
+End
+
+Body 2
+  Target Bodies(1) = {int(sphere_body_id)}
+  Name = "Sphere"
+  Equation = 1
+  Material = 2
+End
+
+Equation 1
+  Active Solvers(3) = 1 2 3
+End
+
+Material 1
+  Relative Permeability = 1.0
+  Relative Permittivity = 1.0
+  Electric Conductivity = 0.0
+End
+
+Material 2
+  Relative Permeability = {mu_r_expr}
+  Relative Permittivity = 1.0
+  Electric Conductivity = 0.0
+End
+
+{_SPHERE_SOLVER_BLOCK}
+{_output_solver(output_name)}
+Boundary Condition 1
+  Target Boundaries({len(bids)}) = {bids_text}
+  Name = "outer"
+  AV {{e}} 1 = Variable Coordinate 2
+    Real MATC "-0.5*({b0_expr})*tx"
+  AV {{e}} 2 = Variable Coordinate 1
+    Real MATC "0.5*({b0_expr})*tx"
   AV {{e}} 3 = Real 0.0
 End
 """

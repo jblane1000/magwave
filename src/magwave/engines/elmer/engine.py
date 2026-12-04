@@ -12,7 +12,8 @@ from typing import Any
 
 from ...cad.manifest import DEFECT_BLOCKING_KINDS
 from ...cad.roles import describe_defect
-from ...cases import Case, Coil, UniformField
+from ...cases import Case, Coil, Permeable, UniformField
+from ...materials import load_library
 from ...units import MU0
 from ..base import (
     E_CAD_MANIFEST_DEFECTS,
@@ -25,8 +26,8 @@ from ..base import (
     pick,
     raise_on_errors,
 )
-from .deck import loop_sif, uniform_field_sif
-from .mesh import node_at, write_box_mesh, write_ogrid_mesh
+from .deck import loop_sif, sphere_uniform_field_sif, uniform_field_sif
+from .mesh import node_at, write_box_mesh, write_ogrid_mesh, write_sphere_box_mesh
 from .runtime import (
     DEFAULT_IMAGE,
     ElmerUnavailableError,
@@ -90,6 +91,7 @@ _AXIAL_FACTORS: tuple[float, ...] = (
     14.5,
     20.0,
 )
+_SPHERE_FACE_BASE = 12
 
 
 def _merge_levels(
@@ -209,11 +211,11 @@ class ElmerEngine:
             quantities=frozenset({"B"}),
             force_methods=(),
             engine_version=self._version,
-            materials=frozenset({"air"}),
+            materials=frozenset({"air", "linear_permeable"}),
         )
 
     def validate(self, case: Case) -> list[Problem]:
-        """Validate ``case`` against Tier 2 Phase A1 capabilities."""
+        """Validate ``case`` against Tier 2 Phase A2 capabilities."""
         problems: list[Problem] = []
 
         # 1. Explicit full-3D symmetry requirement.
@@ -245,15 +247,19 @@ class ElmerEngine:
                         Problem(
                             E_UNSUPPORTED_MATERIAL,
                             f"{case.name}: manifest body #{body.index} ({body.display_name}) has "
-                            f"role {body.role!r}; Phase A1 supports air-only domains",
+                            f"role {body.role!r}; Phase A2 supports explicit sphere cases only",
                             "error",
                         )
                     )
 
-        # 3. Component kinds (UniformField or Coil(kind='loop') only).
+        # 3. Component kinds: exactly one source (UniformField or single-turn loop Coil)
+        #    and at most one Permeable sphere paired with UniformField.
         component_kind_errors = False
+        sources: list[UniformField | Coil] = []
+        permeables: list[tuple[int, Permeable]] = []
         for index, component in enumerate(case.components):
             if isinstance(component, UniformField):
+                sources.append(component)
                 continue
             if isinstance(component, Coil):
                 if component.kind != "loop":
@@ -262,26 +268,81 @@ class ElmerEngine:
                         Problem(
                             E_UNSUPPORTED_SOURCE,
                             f"{case.name}: component #{index} ({type(component).__name__}) has "
-                            f"kind={component.kind!r}; Phase A1 supports 'loop' coils only",
+                            f"kind={component.kind!r}; Phase A2 supports 'loop' coils only",
                             "error",
                         )
                     )
+                else:
+                    sources.append(component)
+                continue
+            if isinstance(component, Permeable):
+                permeables.append((index, component))
                 continue
             component_kind_errors = True
             problems.append(
                 Problem(
                     E_UNSUPPORTED_SOURCE,
                     f"{case.name}: component #{index} ({type(component).__name__}) is not "
-                    "supported in Phase A1 (supports UniformField and single-turn loop Coil only)",
+                    "supported in Phase A2 (supports UniformField, single-turn loop Coil, and Permeable sphere)",
                     "error",
                 )
             )
-        if not component_kind_errors and len(case.components) != 1:
+        if not component_kind_errors and len(sources) != 1:
             problems.append(
                 Problem(
                     E_UNSUPPORTED_SOURCE,
-                    f"{case.name}: Phase A1 supports exactly one source component, "
-                    f"got {len(case.components)}",
+                    f"{case.name}: ElmerEngine supports exactly one source component, "
+                    f"got {len(sources)}",
+                    "error",
+                )
+            )
+        if len(permeables) > 1:
+            names = ", ".join(comp.name or f"#{idx}" for idx, comp in permeables)
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_MATERIAL,
+                    f"{case.name}: got {len(permeables)} permeable bodies ({names}); "
+                    "the A2 mesher meshes one sphere only",
+                    "error",
+                )
+            )
+        for index, comp in permeables:
+            label = comp.name or f"component #{index}"
+            if comp.kind != "sphere":
+                problems.append(
+                    Problem(
+                        E_UNSUPPORTED_MATERIAL,
+                        f"{case.name}: {label} has kind={comp.kind!r}; "
+                        "the A2 mesher meshes one sphere only",
+                        "error",
+                    )
+                )
+                continue
+            try:
+                mat, _ = load_library().with_override(comp.material, comp.mu_r)
+            except ValueError as exc:
+                problems.append(
+                    Problem(
+                        E_UNSUPPORTED_MATERIAL,
+                        f"{case.name}: {label} material error: {exc}",
+                        "error",
+                    )
+                )
+                continue
+            if not math.isfinite(mat.mu_r) or mat.mu_r <= 0.0:
+                problems.append(
+                    Problem(
+                        E_UNSUPPORTED_MATERIAL,
+                        f"{case.name}: {label} requires a positive finite linear mu_r",
+                        "error",
+                    )
+                )
+        if permeables and any(isinstance(src, Coil) for src in sources):
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_MATERIAL,
+                    f"{case.name}: the A2 mesher meshes a single sphere in a uniform applied "
+                    "field; a loop plus a permeable body is Phase B",
                     "error",
                 )
             )
@@ -422,6 +483,61 @@ class ElmerEngine:
         )
         return mesh_info, sif_text, "ogrid"
 
+    def _prepare_sphere(
+        self,
+        case: Case,
+        uniform: UniformField,
+        permeable: Permeable,
+        mesh_dir: Path,
+    ) -> tuple[dict[str, int], str, str]:
+        radius = float(permeable.dims["radius"])
+        cx, cy, cz = permeable.center
+        max_probe_coord = max(
+            (
+                max(
+                    abs(probe.point[0] - cx),
+                    abs(probe.point[1] - cy),
+                    abs(probe.point[2] - cz),
+                )
+                for probe in case.probes
+            ),
+            default=0.0,
+        )
+        box_half = max(10.0 * radius, 2.0 * max_probe_coord)
+        res = self.mesh_resolution
+        n_face = _SPHERE_FACE_BASE * res
+        shell_layers = 3 * res
+        outer_layers = 8 * res
+        axis_probe_radii = [
+            abs(probe.point[2] - cz)
+            for probe in case.probes
+            if math.hypot(probe.point[0] - cx, probe.point[1] - cy) < 1e-12 * radius
+            and abs(probe.point[2] - cz) > radius
+        ]
+        mat, _ = load_library().with_override(permeable.material, permeable.mu_r)
+        b0_z = MU0 * float(uniform.h0)
+        mesh_info = write_sphere_box_mesh(
+            mesh_dir,
+            sphere_radius=radius,
+            box_half=box_half,
+            n_face=n_face,
+            shell_layers=shell_layers,
+            outer_layers=outer_layers,
+            axis_probe_radii=axis_probe_radii,
+            center=permeable.center,
+            body_ids=(1, 2),
+        )
+        sif_text = sphere_uniform_field_sif(
+            b0_z=b0_z,
+            mu_r=float(mat.mu_r),
+            outer_boundary_ids=(1, 2, 3, 4, 5, 6),
+            output_name="result",
+            mesh_dir="mesh",
+            air_body_id=1,
+            sphere_body_id=2,
+        )
+        return mesh_info, sif_text, "sphere_box"
+
     def solve(self, case: Case) -> Result:
         """Validate ``case``, invoke Elmer in Docker, and return nodal probe samples."""
         result, _ = self.solve_with_report(case)
@@ -448,8 +564,14 @@ class ElmerEngine:
             mesh_dir.mkdir()
             os.chmod(mesh_dir, 0o777)  # noqa: S103
 
-            component = case.components[0]
-            if isinstance(component, UniformField):
+            permeables = [comp for comp in case.components if isinstance(comp, Permeable)]
+            sources = [comp for comp in case.components if isinstance(comp, UniformField | Coil)]
+            component = sources[0]
+            if permeables and isinstance(component, UniformField):
+                mesh_info, sif_text, mesh_kind = self._prepare_sphere(
+                    case, component, permeables[0], mesh_dir
+                )
+            elif isinstance(component, UniformField):
                 mesh_info, sif_text, mesh_kind = self._prepare_uniform_field(
                     case, component, mesh_dir
                 )

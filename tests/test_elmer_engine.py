@@ -94,7 +94,7 @@ def test_elmer_capabilities_honest_for_phase_a1() -> None:
     assert caps.magnet_kinds == frozenset()
     assert caps.quantities == frozenset({"B"})
     assert caps.force_methods == ()
-    assert caps.materials == frozenset({"air"})
+    assert caps.materials == frozenset({"air", "linear_permeable"})  # A2 declares linear_permeable
 
 
 def test_elmer_validate_refusals() -> None:
