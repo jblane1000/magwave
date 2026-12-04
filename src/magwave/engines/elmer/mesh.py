@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 CANONICAL_HEX_FACES: tuple[tuple[int, int, int, int], ...] = (
     (0, 1, 2, 3),
@@ -517,6 +518,329 @@ def write_ogrid_mesh(
         "elements": len(hexes),
         "boundary": len(boundary),
         "ring_elements": ring_count,
+    }
+
+
+def _tet_volume(
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    p2: tuple[float, float, float],
+    p3: tuple[float, float, float],
+) -> float:
+    ab0, ab1, ab2 = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    ac0, ac1, ac2 = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    ad0, ad1, ad2 = p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]
+    cx = ab1 * ac2 - ab2 * ac1
+    cy = ab2 * ac0 - ab0 * ac2
+    cz = ab0 * ac1 - ab1 * ac0
+    return (cx * ad0 + cy * ad1 + cz * ad2) / 6.0
+
+
+_HEX_TETS: tuple[tuple[int, int, int, int], ...] = (
+    (0, 1, 2, 6),
+    (0, 2, 3, 6),
+    (0, 5, 1, 6),
+    (0, 4, 5, 6),
+    (0, 7, 4, 6),
+    (0, 3, 7, 6),
+)
+
+
+def _hex_volume(
+    coords: Sequence[tuple[float, float, float]],
+    hex_nodes: tuple[int, ...],
+) -> float:
+    pts = [coords[nid - 1] for nid in hex_nodes]
+    return sum(_tet_volume(pts[a], pts[b], pts[c], pts[d]) for a, b, c, d in _HEX_TETS)
+
+
+def _merge_sphere_outer_levels(
+    base_f: Sequence[float],
+    req_f: Sequence[float],
+    *,
+    tol: float = 1e-12,
+) -> list[float]:
+    clean_req: list[float] = []
+    for val in sorted(req_f):
+        if not clean_req or abs(val - clean_req[-1]) > tol:
+            clean_req.append(val)
+
+    merged: list[float] = [1.0, *clean_req]
+    for idx, val in enumerate(base_f[:-1]):
+        prev_v = 0.0 if idx == 0 else base_f[idx - 1]
+        next_v = base_f[idx + 1]
+        gap = 0.25 * min(val - prev_v, next_v - val)
+        if any(abs(val - req) < gap for req in clean_req):
+            continue
+        merged.append(val)
+
+    merged.sort()
+    deduped: list[float] = []
+    for val in merged:
+        if not deduped or abs(val - deduped[-1]) > tol:
+            deduped.append(val)
+    return deduped
+
+
+def write_sphere_box_mesh(
+    directory: Path | str,
+    *,
+    sphere_radius: float,
+    box_half: float,
+    n_face: int,
+    shell_layers: int,
+    outer_layers: int,
+    axis_probe_radii: Sequence[float] = (),
+    center: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    body_ids: tuple[int, int] = (1, 2),
+) -> dict[str, int]:
+    """Write a conforming body-fitted cubed-sphere all-hex Elmer mesh inside a box."""
+    if (
+        isinstance(sphere_radius, bool)
+        or not isinstance(sphere_radius, int | float)
+        or not math.isfinite(float(sphere_radius))
+        or float(sphere_radius) <= 0.0
+    ):
+        raise ValueError(f"sphere_radius must be finite and > 0, got {sphere_radius!r}")
+    r_sphere = float(sphere_radius)
+
+    if (
+        isinstance(box_half, bool)
+        or not isinstance(box_half, int | float)
+        or not math.isfinite(float(box_half))
+        or float(box_half) <= r_sphere
+    ):
+        raise ValueError(
+            f"box_half must be finite and > sphere_radius ({r_sphere!r}), got {box_half!r}"
+        )
+    l_box = float(box_half)
+
+    if isinstance(n_face, bool) or not isinstance(n_face, int) or n_face < 4 or n_face % 4 != 0:
+        raise ValueError(f"n_face must be an integer >= 4 divisible by 4, got {n_face!r}")
+    if isinstance(shell_layers, bool) or not isinstance(shell_layers, int) or shell_layers < 1:
+        raise ValueError(f"shell_layers must be an integer >= 1, got {shell_layers!r}")
+    if isinstance(outer_layers, bool) or not isinstance(outer_layers, int) or outer_layers < 1:
+        raise ValueError(f"outer_layers must be an integer >= 1, got {outer_layers!r}")
+
+    req_f: list[float] = []
+    for rho in axis_probe_radii:
+        if (
+            isinstance(rho, bool)
+            or not isinstance(rho, int | float)
+            or not math.isfinite(float(rho))
+            or not (r_sphere < float(rho) < l_box)
+        ):
+            raise ValueError(
+                f"axis_probe_radii entries must satisfy sphere_radius < rho < box_half, got {rho!r}"
+            )
+        req_f.append((float(rho) - r_sphere) / (l_box - r_sphere))
+
+    q_ratio = 1.4
+    denom = q_ratio**outer_layers - 1.0
+    base_f = [(q_ratio**m - 1.0) / denom for m in range(1, outer_layers + 1)]
+    f_levels = _merge_sphere_outer_levels(base_f, req_f)
+
+    out = Path(directory)
+    out.mkdir(parents=True, exist_ok=True)
+
+    air_body_id, sphere_body_id = int(body_ids[0]), int(body_ids[1])
+    cx, cy, cz = (float(center[0]), float(center[1]), float(center[2]))
+    a_half = r_sphere / math.sqrt(3.0)
+    xs = [(-1.0 + 2.0 * idx / n_face) * a_half for idx in range(n_face + 1)]
+    box_scale = l_box / a_half
+
+    node_map: dict[tuple[Any, ...], int] = {}
+    local_coords: list[tuple[float, float, float]] = []
+
+    def get_node(key: tuple[Any, ...], pos: tuple[float, float, float]) -> int:
+        nid = node_map.get(key)
+        if nid is None:
+            local_coords.append(pos)
+            nid = len(local_coords)
+            node_map[key] = nid
+        return nid
+
+    for i in range(n_face + 1):
+        for j in range(n_face + 1):
+            for k in range(n_face + 1):
+                get_node(("cube", i, j, k), (xs[i], xs[j], xs[k]))
+
+    elements: list[tuple[int, ...]] = []
+    body_of: list[int] = []
+    for i in range(n_face):
+        for j in range(n_face):
+            for k in range(n_face):
+                elements.append(
+                    (
+                        node_map[("cube", i, j, k)],
+                        node_map[("cube", i + 1, j, k)],
+                        node_map[("cube", i + 1, j + 1, k)],
+                        node_map[("cube", i, j + 1, k)],
+                        node_map[("cube", i, j, k + 1)],
+                        node_map[("cube", i + 1, j, k + 1)],
+                        node_map[("cube", i + 1, j + 1, k + 1)],
+                        node_map[("cube", i, j + 1, k + 1)],
+                    )
+                )
+                body_of.append(sphere_body_id)
+
+    def face_ijk(
+        fixed_axis: int,
+        fixed_idx: int,
+        e1_axis: int,
+        e2_axis: int,
+        u: int,
+        v: int,
+    ) -> tuple[int, int, int]:
+        ijk = [0, 0, 0]
+        ijk[fixed_axis] = fixed_idx
+        ijk[e1_axis] = u
+        ijk[e2_axis] = v
+        return (ijk[0], ijk[1], ijk[2])
+
+    def sphere_pt(ijk: tuple[int, int, int]) -> tuple[float, float, float]:
+        p0x, p0y, p0z = xs[ijk[0]], xs[ijk[1]], xs[ijk[2]]
+        r0 = math.sqrt(p0x * p0x + p0y * p0y + p0z * p0z)
+        return (r_sphere * p0x / r0, r_sphere * p0y / r0, r_sphere * p0z / r0)
+
+    def box_pt(ijk: tuple[int, int, int]) -> tuple[float, float, float]:
+        def _coord(idx: int) -> float:
+            if idx == 0:
+                return -l_box
+            if idx == n_face:
+                return l_box
+            return xs[idx] * box_scale
+
+        return (_coord(ijk[0]), _coord(ijk[1]), _coord(ijk[2]))
+
+    def s1_node(ijk: tuple[int, int, int], m: int) -> int:
+        if m == 0:
+            return node_map[("cube", ijk[0], ijk[1], ijk[2])]
+        sx, sy, sz = sphere_pt(ijk)
+        if m == shell_layers:
+            pos = (sx, sy, sz)
+        else:
+            p0x, p0y, p0z = xs[ijk[0]], xs[ijk[1]], xs[ijk[2]]
+            t = m / shell_layers
+            pos = (
+                (1.0 - t) * p0x + t * sx,
+                (1.0 - t) * p0y + t * sy,
+                (1.0 - t) * p0z + t * sz,
+            )
+        return get_node(("s1", ijk[0], ijk[1], ijk[2], m), pos)
+
+    n_outer = len(f_levels)
+
+    def s2_node(ijk: tuple[int, int, int], m: int) -> int:
+        if m == 0:
+            return s1_node(ijk, shell_layers)
+        qx, qy, qz = box_pt(ijk)
+        if m == n_outer:
+            pos = (qx, qy, qz)
+        else:
+            sx, sy, sz = sphere_pt(ijk)
+            f = f_levels[m - 1]
+            pos = (sx + (qx - sx) * f, sy + (qy - sy) * f, sz + (qz - sz) * f)
+        return get_node(("s2", ijk[0], ijk[1], ijk[2], m), pos)
+
+    # Boundary id order matching write_box_mesh: 1 z-min, 2 z-max, 3 x-min, 4 x-max, 5 y-min, 6 y-max.
+    faces: tuple[tuple[int, int, int, int, int], ...] = (
+        (1, 2, 0, 1, 0),
+        (2, 2, n_face, 0, 1),
+        (3, 0, 0, 2, 1),
+        (4, 0, n_face, 1, 2),
+        (5, 1, 0, 0, 2),
+        (6, 1, n_face, 2, 0),
+    )
+
+    for _bid, fixed_axis, fixed_idx, e1_axis, e2_axis in faces:
+        for m in range(shell_layers):
+            for u in range(n_face):
+                for v in range(n_face):
+                    c00 = face_ijk(fixed_axis, fixed_idx, e1_axis, e2_axis, u, v)
+                    c10 = face_ijk(fixed_axis, fixed_idx, e1_axis, e2_axis, u + 1, v)
+                    c11 = face_ijk(fixed_axis, fixed_idx, e1_axis, e2_axis, u + 1, v + 1)
+                    c01 = face_ijk(fixed_axis, fixed_idx, e1_axis, e2_axis, u, v + 1)
+                    elements.append(
+                        (
+                            s1_node(c00, m),
+                            s1_node(c10, m),
+                            s1_node(c11, m),
+                            s1_node(c01, m),
+                            s1_node(c00, m + 1),
+                            s1_node(c10, m + 1),
+                            s1_node(c11, m + 1),
+                            s1_node(c01, m + 1),
+                        )
+                    )
+                    body_of.append(sphere_body_id)
+
+    boundary: list[tuple[int, int, int, int, int, int]] = []
+    for bid, fixed_axis, fixed_idx, e1_axis, e2_axis in faces:
+        for m in range(n_outer):
+            for u in range(n_face):
+                for v in range(n_face):
+                    c00 = face_ijk(fixed_axis, fixed_idx, e1_axis, e2_axis, u, v)
+                    c10 = face_ijk(fixed_axis, fixed_idx, e1_axis, e2_axis, u + 1, v)
+                    c11 = face_ijk(fixed_axis, fixed_idx, e1_axis, e2_axis, u + 1, v + 1)
+                    c01 = face_ijk(fixed_axis, fixed_idx, e1_axis, e2_axis, u, v + 1)
+                    hx = (
+                        s2_node(c00, m),
+                        s2_node(c10, m),
+                        s2_node(c11, m),
+                        s2_node(c01, m),
+                        s2_node(c00, m + 1),
+                        s2_node(c10, m + 1),
+                        s2_node(c11, m + 1),
+                        s2_node(c01, m + 1),
+                    )
+                    elements.append(hx)
+                    body_of.append(air_body_id)
+                    if m == n_outer - 1:
+                        boundary.append((bid, len(elements), hx[4], hx[5], hx[6], hx[7]))
+
+    for eid, hx in enumerate(elements, start=1):
+        vol = _hex_volume(local_coords, hx)
+        if vol <= 0.0:
+            raise RuntimeError(f"hex element #{eid} has non-positive volume {vol!r}")
+
+    _assert_canonical_boundary(elements, boundary)
+
+    nodes_out = [(px + cx, py + cy, pz + cz) for px, py, pz in local_coords]
+    sphere_count = sum(1 for body in body_of if body == sphere_body_id)
+    air_count = sum(1 for body in body_of if body == air_body_id)
+
+    (out / "mesh.header").write_text(
+        f"{len(nodes_out)} {len(elements)} {len(boundary)} \n"
+        f"2 \n404 {len(boundary)} \n808 {len(elements)} \n",
+        encoding="utf-8",
+    )
+    (out / "mesh.nodes").write_text(
+        "".join(
+            f"{idx} -1 {x!r} {y!r} {z!r}\n" for idx, (x, y, z) in enumerate(nodes_out, start=1)
+        ),
+        encoding="utf-8",
+    )
+    (out / "mesh.elements").write_text(
+        "".join(
+            f"{eid} {body} 808 " + " ".join(str(v) for v in hx) + "\n"
+            for eid, (hx, body) in enumerate(zip(elements, body_of, strict=True), start=1)
+        ),
+        encoding="utf-8",
+    )
+    (out / "mesh.boundary").write_text(
+        "".join(
+            f"{bid} 1 {parent} 0 404 {n1} {n2} {n3} {n4}\n"
+            for bid, parent, n1, n2, n3, n4 in boundary
+        ),
+        encoding="utf-8",
+    )
+    return {
+        "nodes": len(nodes_out),
+        "elements": len(elements),
+        "boundary": len(boundary),
+        "sphere_elements": sphere_count,
+        "air_elements": air_count,
     }
 
 

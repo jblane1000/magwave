@@ -24,7 +24,7 @@ As of 2026-12-02:
 | M0–M4 | closed |
 | M5 | closed; every stage delivered (M5.4b not adopted, recorded as superseded history in ADR 0009) |
 | M6 | **released**: v0.1.0 tagged 2026-11-29, v0.1.1 tagged 2026-12-01 (universal `py3-none-any` wheel plus sdist on the GitHub release; the Windows CI job installs the built wheel and drives `--version`, `validate`, `solve` and `bench` through the console script) |
-| M7 | Phase A1 (adapter plumbing, uniform field, loop) delivered on `feat/m7-phase-a1`; Phase A2 (permeable bodies, nonlinearity, TEAM 20) pending |
+| M7 | Phase A1 (adapter plumbing, uniform field, loop) delivered on `feat/m7-phase-a1`; Phase A2 linear permeable sphere (body-fitted meshing) delivered on `feat/m7-phase-a2`; nonlinearity, TEAM 20 and open boundary pending |
 
 One M6 criterion is outstanding and is recorded here rather than claimed as met. PRD §9.5 asks for the
 first-run walkthrough to be performed by a second person or on a fresh VM. The fresh-VM leg is done

@@ -12,7 +12,8 @@ from typing import Any
 
 from ...cad.manifest import DEFECT_BLOCKING_KINDS
 from ...cad.roles import describe_defect
-from ...cases import Case, Coil, UniformField
+from ...cases import Case, Coil, Permeable, UniformField
+from ...materials import load_library
 from ...units import MU0
 from ..base import (
     E_CAD_MANIFEST_DEFECTS,
@@ -25,8 +26,8 @@ from ..base import (
     pick,
     raise_on_errors,
 )
-from .deck import loop_sif, uniform_field_sif
-from .mesh import node_at, write_box_mesh, write_ogrid_mesh
+from .deck import loop_sif, sphere_uniform_field_sif, uniform_field_sif
+from .mesh import node_at, write_box_mesh, write_ogrid_mesh, write_sphere_box_mesh
 from .runtime import (
     DEFAULT_IMAGE,
     ElmerUnavailableError,
@@ -90,6 +91,7 @@ _AXIAL_FACTORS: tuple[float, ...] = (
     14.5,
     20.0,
 )
+_SPHERE_FACE_BASE = 12
 
 
 def _merge_levels(
@@ -118,8 +120,33 @@ def _merge_levels(
     return deduped
 
 
+def _refine_near_levels(
+    levels: list[float],
+    *,
+    limit: float,
+    factor: int,
+) -> list[float]:
+    """Split every interval whose upper bound is ``<= limit`` into ``factor`` equal parts."""
+    if factor == 1 or len(levels) < 2:
+        return list(levels)
+    refined = [levels[0]]
+    for low, high in zip(levels, levels[1:], strict=False):
+        if high <= limit + 1e-12:
+            for j in range(1, factor):
+                refined.append(low + (high - low) * j / factor)
+        refined.append(high)
+    return refined
+
+
 class ElmerEngine:
-    """Tier 2 3D magnetostatics solver driving Elmer WhitneyAVSolver via Docker."""
+    """Tier 2 3D magnetostatics solver driving Elmer WhitneyAVSolver via Docker.
+
+    The adapter's structured meshes are built from fixed level ladders, and
+    ``mesh_resolution = r`` refines the discretisation of everything that carries
+    the solution near the source (ring/core azimuthal count, near-field radial and
+    axial ladders up to ``4 * a``, and the conductor cross-section). Level ``1``
+    is Phase A1's baseline mesh.
+    """
 
     def __init__(
         self,
@@ -128,7 +155,18 @@ class ElmerEngine:
         allow_pull: bool = False,
         wire_half_thickness: float | None = None,
         n_side: int = 12,
+        mesh_resolution: int = 1,
     ) -> None:
+        """Configure the Tier 2 Elmer engine.
+
+        ``mesh_resolution`` refines the structured near-source discretisation: the
+        adapter's structured meshes are built from fixed level ladders, and
+        ``mesh_resolution = r`` scales ``n_side`` by ``r``, splits near-field radial
+        and axial ladder intervals with upper bound ``<= 4 * a`` into ``r`` equal
+        parts, and discretises the conductor cross-section into ``4 * r`` axial
+        parts across ``[-w, w]`` and ``2 * r`` radial parts across ``[a - w, a + w]``.
+        Level ``1`` reproduces Phase A1's mesh byte-for-byte.
+        """
         if not isinstance(image, str) or not image.strip():
             raise ValueError(f"image must be a non-empty string, got {image!r}")
         if wire_half_thickness is not None and (
@@ -142,6 +180,12 @@ class ElmerEngine:
             )
         if isinstance(n_side, bool) or not isinstance(n_side, int) or n_side < 2 or n_side % 2 != 0:
             raise ValueError(f"n_side must be an even integer >= 2, got {n_side!r}")
+        if (
+            isinstance(mesh_resolution, bool)
+            or not isinstance(mesh_resolution, int)
+            or mesh_resolution < 1
+        ):
+            raise ValueError(f"mesh_resolution must be an integer >= 1, got {mesh_resolution!r}")
 
         self._image = image.strip()
         self._allow_pull = bool(allow_pull)
@@ -149,7 +193,13 @@ class ElmerEngine:
             None if wire_half_thickness is None else float(wire_half_thickness)
         )
         self._n_side = int(n_side)
+        self._mesh_resolution = int(mesh_resolution)
         self._version = "ElmerSolver (pinned at solve time)"
+
+    @property
+    def mesh_resolution(self) -> int:
+        """Structured near-field mesh refinement factor (1 is Phase A1's baseline mesh)."""
+        return self._mesh_resolution
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -161,11 +211,11 @@ class ElmerEngine:
             quantities=frozenset({"B"}),
             force_methods=(),
             engine_version=self._version,
-            materials=frozenset({"air"}),
+            materials=frozenset({"air", "linear_permeable"}),
         )
 
     def validate(self, case: Case) -> list[Problem]:
-        """Validate ``case`` against Tier 2 Phase A1 capabilities."""
+        """Validate ``case`` against Tier 2 Phase A2 capabilities."""
         problems: list[Problem] = []
 
         # 1. Explicit full-3D symmetry requirement.
@@ -197,15 +247,19 @@ class ElmerEngine:
                         Problem(
                             E_UNSUPPORTED_MATERIAL,
                             f"{case.name}: manifest body #{body.index} ({body.display_name}) has "
-                            f"role {body.role!r}; Phase A1 supports air-only domains",
+                            f"role {body.role!r}; Phase A2 supports explicit sphere cases only",
                             "error",
                         )
                     )
 
-        # 3. Component kinds (UniformField or Coil(kind='loop') only).
+        # 3. Component kinds: exactly one source (UniformField or single-turn loop Coil)
+        #    and at most one Permeable sphere paired with UniformField.
         component_kind_errors = False
+        sources: list[UniformField | Coil] = []
+        permeables: list[tuple[int, Permeable]] = []
         for index, component in enumerate(case.components):
             if isinstance(component, UniformField):
+                sources.append(component)
                 continue
             if isinstance(component, Coil):
                 if component.kind != "loop":
@@ -214,26 +268,81 @@ class ElmerEngine:
                         Problem(
                             E_UNSUPPORTED_SOURCE,
                             f"{case.name}: component #{index} ({type(component).__name__}) has "
-                            f"kind={component.kind!r}; Phase A1 supports 'loop' coils only",
+                            f"kind={component.kind!r}; Phase A2 supports 'loop' coils only",
                             "error",
                         )
                     )
+                else:
+                    sources.append(component)
+                continue
+            if isinstance(component, Permeable):
+                permeables.append((index, component))
                 continue
             component_kind_errors = True
             problems.append(
                 Problem(
                     E_UNSUPPORTED_SOURCE,
                     f"{case.name}: component #{index} ({type(component).__name__}) is not "
-                    "supported in Phase A1 (supports UniformField and single-turn loop Coil only)",
+                    "supported in Phase A2 (supports UniformField, single-turn loop Coil, and Permeable sphere)",
                     "error",
                 )
             )
-        if not component_kind_errors and len(case.components) != 1:
+        if not component_kind_errors and len(sources) != 1:
             problems.append(
                 Problem(
                     E_UNSUPPORTED_SOURCE,
-                    f"{case.name}: Phase A1 supports exactly one source component, "
-                    f"got {len(case.components)}",
+                    f"{case.name}: ElmerEngine supports exactly one source component, "
+                    f"got {len(sources)}",
+                    "error",
+                )
+            )
+        if len(permeables) > 1:
+            names = ", ".join(comp.name or f"#{idx}" for idx, comp in permeables)
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_MATERIAL,
+                    f"{case.name}: got {len(permeables)} permeable bodies ({names}); "
+                    "the A2 mesher meshes one sphere only",
+                    "error",
+                )
+            )
+        for index, comp in permeables:
+            label = comp.name or f"component #{index}"
+            if comp.kind != "sphere":
+                problems.append(
+                    Problem(
+                        E_UNSUPPORTED_MATERIAL,
+                        f"{case.name}: {label} has kind={comp.kind!r}; "
+                        "the A2 mesher meshes one sphere only",
+                        "error",
+                    )
+                )
+                continue
+            try:
+                mat, _ = load_library().with_override(comp.material, comp.mu_r)
+            except ValueError as exc:
+                problems.append(
+                    Problem(
+                        E_UNSUPPORTED_MATERIAL,
+                        f"{case.name}: {label} material error: {exc}",
+                        "error",
+                    )
+                )
+                continue
+            if not math.isfinite(mat.mu_r) or mat.mu_r <= 0.0:
+                problems.append(
+                    Problem(
+                        E_UNSUPPORTED_MATERIAL,
+                        f"{case.name}: {label} requires a positive finite linear mu_r",
+                        "error",
+                    )
+                )
+        if permeables and any(isinstance(src, Coil) for src in sources):
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_MATERIAL,
+                    f"{case.name}: the A2 mesher meshes a single sphere in a uniform applied "
+                    "field; a loop plus a permeable body is Phase B",
                     "error",
                 )
             )
@@ -321,29 +430,35 @@ class ElmerEngine:
         r_outer = max(20.0 * a, 4.0 * max_probe_r, 4.0 * max_probe_z)
         z_outer = max(20.0 * a, 4.0 * max_probe_z, 4.0 * max_probe_r)
 
+        r = self.mesh_resolution
         base_r = [r_first, *(f * a for f in _RADIAL_FACTORS if f * a > r_first + 1e-12)]
         while base_r[-1] < r_outer * (1.0 - 1e-12):
             next_r = base_r[-1] * 1.35
             base_r.append(min(next_r, r_outer))
-        req_r = [a - w, a, a + w]
+        base_r = _refine_near_levels(base_r, limit=4.0 * a, factor=r)
+        req_r = [a - w, a, a + w] if r == 1 else [a + w * (j - r) / r for j in range(2 * r + 1)]
         for probe in case.probes:
             pr = math.hypot(probe.point[0] - cx, probe.point[1] - cy)
             if pr > r_first + 1e-12:
                 req_r.append(pr)
-        r_nodes = _merge_levels(base_r, req_r, min_gap=0.15 * w)
+        r_nodes = _merge_levels(base_r, req_r, min_gap=0.15 * w / r)
         if r_nodes[0] != r_first:
-            r_nodes = [r_first, *(r for r in r_nodes if r > r_first + 1e-12)]
+            r_nodes = [r_first, *(r_val for r_val in r_nodes if r_val > r_first + 1e-12)]
 
-        wire_z = [-w, -0.5 * w, 0.0, 0.5 * w, w]
+        if r == 1:
+            wire_z = [-w, -0.5 * w, 0.0, 0.5 * w, w]
+        else:
+            wire_z = [w * (j - 2 * r) / (2 * r) for j in range(4 * r + 1)]
         field_z_pos = [f * a for f in _AXIAL_FACTORS if f * a > w + 1e-12]
         while field_z_pos[-1] < z_outer * (1.0 - 1e-12):
             next_z = field_z_pos[-1] * 1.35
             field_z_pos.append(min(next_z, z_outer))
+        field_z_pos = _refine_near_levels(field_z_pos, limit=4.0 * a, factor=r)
         base_z = [*(-z for z in reversed(field_z_pos)), *wire_z, *field_z_pos]
         req_z = [-z_outer, *wire_z, z_outer]
         for probe in case.probes:
             req_z.append(probe.point[2] - cz)
-        z_rel = _merge_levels(base_z, req_z, min_gap=0.15 * w)
+        z_rel = _merge_levels(base_z, req_z, min_gap=0.15 * w / r)
         z_nodes = [z + cz for z in z_rel]
 
         mesh_info = write_ogrid_mesh(
@@ -351,7 +466,7 @@ class ElmerEngine:
             loop_radius=a,
             wire_half_thickness=w,
             core_half=core_half,
-            n_side=self._n_side,
+            n_side=self._n_side * r,
             radial_nodes=r_nodes,
             axial_nodes=z_nodes,
             body_ids=(1, 2),
@@ -367,6 +482,61 @@ class ElmerEngine:
             center=component.center,
         )
         return mesh_info, sif_text, "ogrid"
+
+    def _prepare_sphere(
+        self,
+        case: Case,
+        uniform: UniformField,
+        permeable: Permeable,
+        mesh_dir: Path,
+    ) -> tuple[dict[str, int], str, str]:
+        radius = float(permeable.dims["radius"])
+        cx, cy, cz = permeable.center
+        max_probe_coord = max(
+            (
+                max(
+                    abs(probe.point[0] - cx),
+                    abs(probe.point[1] - cy),
+                    abs(probe.point[2] - cz),
+                )
+                for probe in case.probes
+            ),
+            default=0.0,
+        )
+        box_half = max(10.0 * radius, 2.0 * max_probe_coord)
+        res = self.mesh_resolution
+        n_face = _SPHERE_FACE_BASE * res
+        shell_layers = 3 * res
+        outer_layers = 8 * res
+        axis_probe_radii = [
+            abs(probe.point[2] - cz)
+            for probe in case.probes
+            if math.hypot(probe.point[0] - cx, probe.point[1] - cy) < 1e-12 * radius
+            and abs(probe.point[2] - cz) > radius
+        ]
+        mat, _ = load_library().with_override(permeable.material, permeable.mu_r)
+        b0_z = MU0 * float(uniform.h0)
+        mesh_info = write_sphere_box_mesh(
+            mesh_dir,
+            sphere_radius=radius,
+            box_half=box_half,
+            n_face=n_face,
+            shell_layers=shell_layers,
+            outer_layers=outer_layers,
+            axis_probe_radii=axis_probe_radii,
+            center=permeable.center,
+            body_ids=(1, 2),
+        )
+        sif_text = sphere_uniform_field_sif(
+            b0_z=b0_z,
+            mu_r=float(mat.mu_r),
+            outer_boundary_ids=(1, 2, 3, 4, 5, 6),
+            output_name="result",
+            mesh_dir="mesh",
+            air_body_id=1,
+            sphere_body_id=2,
+        )
+        return mesh_info, sif_text, "sphere_box"
 
     def solve(self, case: Case) -> Result:
         """Validate ``case``, invoke Elmer in Docker, and return nodal probe samples."""
@@ -394,8 +564,14 @@ class ElmerEngine:
             mesh_dir.mkdir()
             os.chmod(mesh_dir, 0o777)  # noqa: S103
 
-            component = case.components[0]
-            if isinstance(component, UniformField):
+            permeables = [comp for comp in case.components if isinstance(comp, Permeable)]
+            sources = [comp for comp in case.components if isinstance(comp, UniformField | Coil)]
+            component = sources[0]
+            if permeables and isinstance(component, UniformField):
+                mesh_info, sif_text, mesh_kind = self._prepare_sphere(
+                    case, component, permeables[0], mesh_dir
+                )
+            elif isinstance(component, UniformField):
                 mesh_info, sif_text, mesh_kind = self._prepare_uniform_field(
                     case, component, mesh_dir
                 )
