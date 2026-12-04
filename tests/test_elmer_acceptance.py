@@ -209,3 +209,58 @@ def test_elmer_uniform_field_results_deterministic(tmp_path: Path) -> None:
     assert payload["engine"]["id"] == "elmer"
     assert payload["engine"]["version"].startswith("ElmerSolver ")
     assert "@sha256:" in payload["engine"]["version"]
+
+
+def test_elmer_loop_error_falls_under_refinement() -> None:
+    _require_elmer_image()
+    a = 0.01
+    current = 1.0
+    case = _loop_case(radius=a)
+
+    res_1, rep_1 = ElmerEngine(n_side=12, mesh_resolution=1).solve_with_report(case)
+    res_2, rep_2 = ElmerEngine(n_side=12, mesh_resolution=2).solve_with_report(case)
+
+    def _probe_errors(samples: tuple) -> list[tuple[float, float, float, float]]:
+        rows: list[tuple[float, float, float, float]] = []
+        for sample in samples:
+            z = float(sample.point[2])
+            exact = MU0 * current * a**2 / (2.0 * (a**2 + z**2) ** 1.5)
+            bz = float(sample.vector[2])
+            signed_rel = (bz - exact) / exact
+            rows.append((z, bz, exact, signed_rel))
+        return rows
+
+    rows_1 = _probe_errors(res_1.samples)
+    rows_2 = _probe_errors(res_2.samples)
+
+    for res_level, rep, rows in ((1, rep_1, rows_1), (2, rep_2, rows_2)):
+        summary = "  ".join(f"z={z:.3f}  err={err:+.4%}" for z, _, _, err in rows)
+        print(
+            f"resolution {res_level}: nodes={rep['nodes']:<7d} elements={rep['elements']:<8d} {summary}"
+        )
+        for idx, (z, bz, exact, err) in enumerate(rows):
+            print(
+                f"  r={res_level} probe #{idx} z={z:.3f} m: Bz={bz:.9e} T "
+                f"exact={exact:.9e} T err={err:+.4%}"
+            )
+
+    for idx, ((z, _, _, err1), (_, _, _, err2)) in enumerate(zip(rows_1, rows_2, strict=True)):
+        e1 = abs(err1)
+        e2 = abs(err2)
+        order = math.log(e1 / e2) / math.log(2.0)
+        print(f"  probe #{idx} z={z:.3f} m: |err| {e1:.4%} -> {e2:.4%} (p={order:.2f})")
+        if e2 >= e1:
+            print(f"  WARNING: probe #{idx} z={z:.3f} m error grew ({e1:.4%} -> {e2:.4%})")
+        assert e2 < 2e-2
+
+    max_err_1 = max(abs(err) for _, _, _, err in rows_1)
+    max_err_2 = max(abs(err) for _, _, _, err in rows_2)
+    fall = max_err_1 / max_err_2
+    max_order = math.log(max_err_1 / max_err_2) / math.log(2.0)
+    print(
+        f"max relative error: {max_err_1:.4%} -> {max_err_2:.4%}  "
+        f"(fall {fall:.2f}x, order p={max_order:.2f})"
+    )
+
+    assert max_err_2 < max_err_1
+    assert max_err_2 < max_err_1 / 2.5

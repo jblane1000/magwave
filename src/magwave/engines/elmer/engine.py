@@ -118,8 +118,33 @@ def _merge_levels(
     return deduped
 
 
+def _refine_near_levels(
+    levels: list[float],
+    *,
+    limit: float,
+    factor: int,
+) -> list[float]:
+    """Split every interval whose upper bound is ``<= limit`` into ``factor`` equal parts."""
+    if factor == 1 or len(levels) < 2:
+        return list(levels)
+    refined = [levels[0]]
+    for low, high in zip(levels, levels[1:], strict=False):
+        if high <= limit + 1e-12:
+            for j in range(1, factor):
+                refined.append(low + (high - low) * j / factor)
+        refined.append(high)
+    return refined
+
+
 class ElmerEngine:
-    """Tier 2 3D magnetostatics solver driving Elmer WhitneyAVSolver via Docker."""
+    """Tier 2 3D magnetostatics solver driving Elmer WhitneyAVSolver via Docker.
+
+    The adapter's structured meshes are built from fixed level ladders, and
+    ``mesh_resolution = r`` refines the discretisation of everything that carries
+    the solution near the source (ring/core azimuthal count, near-field radial and
+    axial ladders up to ``4 * a``, and the conductor cross-section). Level ``1``
+    is Phase A1's baseline mesh.
+    """
 
     def __init__(
         self,
@@ -128,7 +153,18 @@ class ElmerEngine:
         allow_pull: bool = False,
         wire_half_thickness: float | None = None,
         n_side: int = 12,
+        mesh_resolution: int = 1,
     ) -> None:
+        """Configure the Tier 2 Elmer engine.
+
+        ``mesh_resolution`` refines the structured near-source discretisation: the
+        adapter's structured meshes are built from fixed level ladders, and
+        ``mesh_resolution = r`` scales ``n_side`` by ``r``, splits near-field radial
+        and axial ladder intervals with upper bound ``<= 4 * a`` into ``r`` equal
+        parts, and discretises the conductor cross-section into ``4 * r`` axial
+        parts across ``[-w, w]`` and ``2 * r`` radial parts across ``[a - w, a + w]``.
+        Level ``1`` reproduces Phase A1's mesh byte-for-byte.
+        """
         if not isinstance(image, str) or not image.strip():
             raise ValueError(f"image must be a non-empty string, got {image!r}")
         if wire_half_thickness is not None and (
@@ -142,6 +178,12 @@ class ElmerEngine:
             )
         if isinstance(n_side, bool) or not isinstance(n_side, int) or n_side < 2 or n_side % 2 != 0:
             raise ValueError(f"n_side must be an even integer >= 2, got {n_side!r}")
+        if (
+            isinstance(mesh_resolution, bool)
+            or not isinstance(mesh_resolution, int)
+            or mesh_resolution < 1
+        ):
+            raise ValueError(f"mesh_resolution must be an integer >= 1, got {mesh_resolution!r}")
 
         self._image = image.strip()
         self._allow_pull = bool(allow_pull)
@@ -149,7 +191,13 @@ class ElmerEngine:
             None if wire_half_thickness is None else float(wire_half_thickness)
         )
         self._n_side = int(n_side)
+        self._mesh_resolution = int(mesh_resolution)
         self._version = "ElmerSolver (pinned at solve time)"
+
+    @property
+    def mesh_resolution(self) -> int:
+        """Structured near-field mesh refinement factor (1 is Phase A1's baseline mesh)."""
+        return self._mesh_resolution
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -321,29 +369,35 @@ class ElmerEngine:
         r_outer = max(20.0 * a, 4.0 * max_probe_r, 4.0 * max_probe_z)
         z_outer = max(20.0 * a, 4.0 * max_probe_z, 4.0 * max_probe_r)
 
+        r = self.mesh_resolution
         base_r = [r_first, *(f * a for f in _RADIAL_FACTORS if f * a > r_first + 1e-12)]
         while base_r[-1] < r_outer * (1.0 - 1e-12):
             next_r = base_r[-1] * 1.35
             base_r.append(min(next_r, r_outer))
-        req_r = [a - w, a, a + w]
+        base_r = _refine_near_levels(base_r, limit=4.0 * a, factor=r)
+        req_r = [a - w, a, a + w] if r == 1 else [a + w * (j - r) / r for j in range(2 * r + 1)]
         for probe in case.probes:
             pr = math.hypot(probe.point[0] - cx, probe.point[1] - cy)
             if pr > r_first + 1e-12:
                 req_r.append(pr)
-        r_nodes = _merge_levels(base_r, req_r, min_gap=0.15 * w)
+        r_nodes = _merge_levels(base_r, req_r, min_gap=0.15 * w / r)
         if r_nodes[0] != r_first:
-            r_nodes = [r_first, *(r for r in r_nodes if r > r_first + 1e-12)]
+            r_nodes = [r_first, *(r_val for r_val in r_nodes if r_val > r_first + 1e-12)]
 
-        wire_z = [-w, -0.5 * w, 0.0, 0.5 * w, w]
+        if r == 1:
+            wire_z = [-w, -0.5 * w, 0.0, 0.5 * w, w]
+        else:
+            wire_z = [w * (j - 2 * r) / (2 * r) for j in range(4 * r + 1)]
         field_z_pos = [f * a for f in _AXIAL_FACTORS if f * a > w + 1e-12]
         while field_z_pos[-1] < z_outer * (1.0 - 1e-12):
             next_z = field_z_pos[-1] * 1.35
             field_z_pos.append(min(next_z, z_outer))
+        field_z_pos = _refine_near_levels(field_z_pos, limit=4.0 * a, factor=r)
         base_z = [*(-z for z in reversed(field_z_pos)), *wire_z, *field_z_pos]
         req_z = [-z_outer, *wire_z, z_outer]
         for probe in case.probes:
             req_z.append(probe.point[2] - cz)
-        z_rel = _merge_levels(base_z, req_z, min_gap=0.15 * w)
+        z_rel = _merge_levels(base_z, req_z, min_gap=0.15 * w / r)
         z_nodes = [z + cz for z in z_rel]
 
         mesh_info = write_ogrid_mesh(
@@ -351,7 +405,7 @@ class ElmerEngine:
             loop_radius=a,
             wire_half_thickness=w,
             core_half=core_half,
-            n_side=self._n_side,
+            n_side=self._n_side * r,
             radial_nodes=r_nodes,
             axial_nodes=z_nodes,
             body_ids=(1, 2),

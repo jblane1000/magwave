@@ -467,3 +467,70 @@ def test_cli_elmer_refusals_and_dry_run(tmp_path: Path, capsys: pytest.CaptureFi
     cap = capsys.readouterr()
     assert rc == 2
     assert E_REQUIRES_FULL_3D in cap.err
+
+
+def test_elmer_mesh_resolution_validation() -> None:
+    assert ElmerEngine().mesh_resolution == 1
+    for r in (1, 2, 3):
+        assert ElmerEngine(mesh_resolution=r).mesh_resolution == r
+
+    for bad in (0, -1, True, False, 1.5, "2", None):
+        with pytest.raises(ValueError, match="mesh_resolution"):
+            ElmerEngine(mesh_resolution=bad)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        ElmerEngine("scimulate/elmer:latest", False)  # type: ignore[misc]
+
+
+def test_elmer_loop_mesh_resolution_refinement(tmp_path: Path) -> None:
+    a = 0.01
+    loop_case = Case(
+        name="elmer_unit_loop_refine",
+        description="3-probe loop refinement check",
+        sources=("unit test",),
+        components=(Coil(kind="loop", dims={"radius": a}, current=1.0, turns=1, name="loop"),),
+        probes=(
+            Probe(point=(0.0, 0.0, 0.0), quantity="B", component="z"),
+            Probe(point=(0.0, 0.0, 0.5 * a), quantity="B", component="z"),
+            Probe(point=(0.0, 0.0, a), quantity="B", component="z"),
+        ),
+        expected=_expected_b(),
+        frame=FrameSpec(axis="z", symmetry="none"),
+    )
+    comp = loop_case.components[0]
+    assert isinstance(comp, Coil)
+
+    default_dir = tmp_path / "default"
+    r1_dir = tmp_path / "r1"
+    r2_dir = tmp_path / "r2"
+
+    _info_default, _, _ = ElmerEngine(n_side=12)._prepare_loop(loop_case, comp, default_dir)
+    info_r1, _, _ = ElmerEngine(n_side=12, mesh_resolution=1)._prepare_loop(loop_case, comp, r1_dir)
+    info_r2, _, _ = ElmerEngine(n_side=12, mesh_resolution=2)._prepare_loop(loop_case, comp, r2_dir)
+
+    for fname in ("mesh.header", "mesh.nodes", "mesh.elements", "mesh.boundary"):
+        assert (default_dir / fname).read_bytes() == (r1_dir / fname).read_bytes()
+
+    assert info_r1["nodes"] == 43549
+    assert info_r1["elements"] == 41472
+    assert info_r1["ring_elements"] == 384
+    _verify_elmer_mesh_files(r1_dir)
+
+    assert info_r2["nodes"] == 229451
+    assert info_r2["elements"] == 222720
+    assert info_r2["ring_elements"] == 3072
+    _verify_elmer_mesh_files(r2_dir)
+
+    # Verify near-field intervals <= 4*a are split while far-field intervals > 4*a are not.
+    z_levels: set[float] = set()
+    r_levels: set[float] = set()
+    for line in (r2_dir / "mesh.nodes").read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        x, y, z = float(parts[2]), float(parts[3]), float(parts[4])
+        z_levels.add(round(z, 12))
+        r_levels.add(round((x * x + y * y) ** 0.5, 12))
+
+    assert round(0.5 * (3.00 * a + 3.80 * a), 12) in r_levels
+    assert round(0.5 * (2.90 * a + 3.80 * a), 12) in z_levels
+    assert round(0.5 * (5.00 * a + 6.50 * a), 12) not in r_levels
+    assert round(0.5 * (5.00 * a + 6.50 * a), 12) not in z_levels
