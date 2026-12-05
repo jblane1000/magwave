@@ -24,14 +24,24 @@ As of 2026-12-02:
 | M0–M4 | closed |
 | M5 | closed; every stage delivered (M5.4b not adopted, recorded as superseded history in ADR 0009) |
 | M6 | **released**: v0.1.0 tagged 2026-11-29, v0.1.1 tagged 2026-12-01 (universal `py3-none-any` wheel plus sdist on the GitHub release; the Windows CI job installs the built wheel and drives `--version`, `validate`, `solve` and `bench` through the console script) |
-| M7 | Phase A1 (adapter plumbing, uniform field, loop) delivered on `feat/m7-phase-a1`; Phase A2 linear permeable sphere (body-fitted meshing) delivered on `feat/m7-phase-a2`; nonlinearity, TEAM 20 and open boundary pending |
+| M7 | Phase A1 (adapter plumbing, uniform field, loop) delivered on `feat/m7-phase-a1`; Phase A2 linear permeable sphere (body-fitted meshing) delivered on `feat/m7-phase-a2`; Phase B1 nonlinear steel (`feat/m7-phase-b1-nonlinear`) pending merge; open boundary (Phase B2) and TEAM 20 (Phase B3) pending |
 
 One M6 criterion is outstanding and is recorded here rather than claimed as met. PRD §9.5 asks for the
 first-run walkthrough to be performed by a second person or on a fresh VM. The fresh-VM leg is done
 and evidenced; the second-person leg has not been performed, and both v0.1.0 and v0.1.1 shipped
 without it.
 
-M7 Phase A1 (adapter plumbing, uniform field, and single-turn loop in air) is delivered on `feat/m7-phase-a1`; the loop closed form is met within the measured accuracy stated in the phase report (see `docs/briefs/m7-phase-a1-report.md`). Phase A2 keeps permeable bodies, nonlinear materials, and TEAM 20. The Elmer binaries in `tools/elmer_force.py` and `tools/elmer_permeable.py` remain M5 verification oracles.
+M7 Phase A1 (adapter plumbing, uniform field, and single-turn loop in air) is delivered on `feat/m7-phase-a1`; the loop closed form is met within the measured accuracy stated in the phase report (see `docs/briefs/m7-phase-a1-report.md`). Phase A2 (`feat/m7-phase-a2`, PR #50) delivered loop refinement and the body-fitted linear permeable sphere. Phase B1 (`feat/m7-phase-b1-nonlinear`, pending merge) adds nonlinear `H-B Curve` steel (`steel-team20`) on the Tier 2 sphere path with Newton–Raphson convergence reporting and Tier 1 (`fem2d`) cross-checking; open boundary remains Phase B2 and TEAM 20 remains Phase B3. The Elmer binaries in `tools/elmer_force.py` and `tools/elmer_permeable.py` remain M5 verification oracles.
+
+### M7 stage detail
+
+| stage | contents | state |
+|---|---|---|
+| Phase A1 | Tier 2 Elmer adapter plumbing, uniform field, single-turn circular loop in air (`docs/adr/0014-tier2-elmer-adapter.md`) | delivered (PR #49) |
+| Phase A2 | loop `mesh_resolution` refinement and body-fitted linear permeable sphere (`docs/adr/0015-tier2-permeable-sphere.md`) | delivered (PR #50) |
+| Phase B1 | nonlinear steel (`steel-team20` `H-B Curve`, Newton–Raphson, FR-042 convergence reporting, Tier 1 cross-check, `docs/adr/0016-tier2-nonlinear-material.md`) | pending merge (`feat/m7-phase-b1-nonlinear`) |
+| Phase B2 | open boundary on Tier 2 | pending |
+| Phase B3 | TEAM 20 (3D static force within published scatter) | pending |
 
 ### M5 stage detail
 

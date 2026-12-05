@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import shutil
 import subprocess
@@ -11,6 +12,12 @@ DEFAULT_IMAGE = "scimulate/elmer:latest"
 _VERSION_RE = re.compile(r"^\s*MAIN:\s*Version:\s*(.+?)\s*$", re.MULTILINE)
 _ITER_LINE_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+[eEdD][+-]?\d+)\s*$")
 _CONVERGE_MGDYN_RE = re.compile(r"ComputeChange:\s*NS\b.*::\s*mgdyn\b")
+_NONLIN_ITER_MGDYN_RE = re.compile(
+    r"ComputeChange:\s*NS\s*\(\s*ITER\s*=\s*(\d+)\s*\)\s*"
+    r"\(\s*NRM\s*,\s*RELC\s*\)\s*:\s*"
+    r"\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?)\s+"
+    r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?)\s*\)\s*::\s*mgdyn\b"
+)
 
 
 class ElmerUnavailableError(RuntimeError):
@@ -130,3 +137,38 @@ def solver_convergence_from_log(text: str) -> tuple[int, float, tuple[float, ...
     if not history:
         return 1, 0.0, ()
     return last_iter, history[-1], tuple(history)
+
+
+def nonlinear_convergence_from_log(
+    text: str,
+    *,
+    tol: float,
+    max_iterations: int,
+) -> tuple[bool, int, float, tuple[float, ...]]:
+    """Parse nonlinear ``mgdyn`` iterations/RELC from an Elmer solve log and check convergence."""
+    entries: list[tuple[int, float]] = []
+    for match in _NONLIN_ITER_MGDYN_RE.finditer(text):
+        iter_num = int(match.group(1))
+        relc = float(match.group(3).replace("D", "E").replace("d", "E"))
+        entries.append((iter_num, relc))
+
+    lower_text = text.lower()
+    has_abort_msg = (
+        "nonlinear iteration did not converge" in lower_text
+        or "linear iteration did not converge" in lower_text
+        or "converged: no" in lower_text
+    )
+
+    if not entries:
+        return False, 0, math.inf, ()
+
+    history = tuple(relc for _, relc in entries)
+    last_iter = entries[-1][0]
+    final_relc = history[-1]
+    if has_abort_msg and "nonlinear iteration did not converge" in lower_text:
+        iterations = max(last_iter, min(int(max_iterations), last_iter + 1))
+    else:
+        iterations = last_iter
+
+    converged = (not has_abort_msg) and math.isfinite(final_relc) and (final_relc <= tol)
+    return converged, iterations, final_relc, history

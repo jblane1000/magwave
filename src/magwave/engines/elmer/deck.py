@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
+from ...materials.nonlinear import validate_bh_table
 from ...units import MU0
 
 _SOLVER_BLOCK = """Solver 1
@@ -273,6 +274,209 @@ Material 2
 End
 
 {_SPHERE_SOLVER_BLOCK}
+{_output_solver(output_name)}
+Boundary Condition 1
+  Target Boundaries({len(bids)}) = {bids_text}
+  Name = "outer"
+  AV {{e}} 1 = Variable Coordinate 2
+    Real MATC "-0.5*({b0_expr})*tx"
+  AV {{e}} 2 = Variable Coordinate 1
+    Real MATC "0.5*({b0_expr})*tx"
+  AV {{e}} 3 = Real 0.0
+End
+"""
+    )
+
+
+def _format_hb_curve_points(
+    bh_table: Sequence[Sequence[float]],
+    *,
+    material_name: str,
+    saturation_B: float | None = None,
+) -> list[tuple[float, float]]:
+    """Validate a ``[H, B]`` table and return Elmer ``(B, H)`` pairs with optional asymptote."""
+    validated = validate_bh_table(bh_table, material_name)
+    pts: list[tuple[float, float]] = [(float(b), float(h)) for h, b in validated]
+    if saturation_B is not None:
+        if (
+            isinstance(saturation_B, bool)
+            or not isinstance(saturation_B, int | float)
+            or not math.isfinite(float(saturation_B))
+            or float(saturation_B) <= 0.0
+        ):
+            raise ValueError(f"saturation_B must be finite and > 0, got {saturation_B!r}")
+        sat_b = float(saturation_B)
+        b_last, h_last = pts[-1]
+        last_slope = (h_last - pts[-2][1]) / (b_last - pts[-2][0])
+        min_slope = max(last_slope, 0.5 / MU0)
+        step = 0.1
+        b_join = b_last + step
+        h_join = (b_join - sat_b) / MU0
+        for _ in range(40):
+            b_join = b_last + step
+            h_join = (b_join - sat_b) / MU0
+            if h_join > h_last and (h_join - h_last) / (b_join - b_last) >= min_slope:
+                break
+            step *= 2.0
+        else:  # pragma: no cover - defensive guard for extreme tables
+            raise ValueError(
+                f"material {material_name!r}: could not join H-B table to saturation_B={sat_b:g} T"
+            )
+        pts.append((b_join, h_join))
+        for offset in (0.1, 2.0):
+            b_ext = b_join + offset
+            pts.append((b_ext, (b_ext - sat_b) / MU0))
+    return pts
+
+
+def sphere_nonlinear_uniform_field_sif(
+    *,
+    b0_z: float,
+    bh_table: Sequence[Sequence[float]],
+    material_name: str,
+    outer_boundary_ids: Sequence[int],
+    output_name: str,
+    mesh_dir: str = "mesh",
+    air_body_id: int = 1,
+    sphere_body_id: int = 2,
+    saturation_B: float | None = None,
+    max_iterations: int = 50,
+    nonlinear_tol: float = 1e-8,
+    newton_after_iterations: int = 1,
+    relaxation_factor: float = 1.0,
+    abort_not_converged: bool = True,
+) -> str:
+    """Build a 3D Elmer SIF deck for a nonlinear permeable sphere in a uniform applied field."""
+    bids = list(outer_boundary_ids)
+    if not bids:
+        raise ValueError("outer_boundary_ids must not be empty")
+    if (
+        isinstance(b0_z, bool)
+        or not isinstance(b0_z, int | float)
+        or not math.isfinite(float(b0_z))
+    ):
+        raise ValueError(f"b0_z must be finite, got {b0_z!r}")
+    if int(air_body_id) == int(sphere_body_id):
+        raise ValueError("air_body_id and sphere_body_id must be distinct")
+    if (
+        isinstance(max_iterations, bool)
+        or not isinstance(max_iterations, int)
+        or max_iterations < 1
+    ):
+        raise ValueError(f"max_iterations must be an integer >= 1, got {max_iterations!r}")
+    if (
+        isinstance(nonlinear_tol, bool)
+        or not isinstance(nonlinear_tol, int | float)
+        or not math.isfinite(float(nonlinear_tol))
+        or float(nonlinear_tol) <= 0.0
+    ):
+        raise ValueError(f"nonlinear_tol must be finite and > 0, got {nonlinear_tol!r}")
+    if (
+        isinstance(newton_after_iterations, bool)
+        or not isinstance(newton_after_iterations, int)
+        or newton_after_iterations < 0
+    ):
+        raise ValueError(
+            f"newton_after_iterations must be an integer >= 0, got {newton_after_iterations!r}"
+        )
+    if (
+        isinstance(relaxation_factor, bool)
+        or not isinstance(relaxation_factor, int | float)
+        or not math.isfinite(float(relaxation_factor))
+        or float(relaxation_factor) <= 0.0
+        or float(relaxation_factor) > 1.0
+    ):
+        raise ValueError(f"relaxation_factor must be in (0, 1], got {relaxation_factor!r}")
+
+    hb_points = _format_hb_curve_points(
+        bh_table,
+        material_name=material_name,
+        saturation_B=saturation_B,
+    )
+    hb_lines = "\n".join(f"      {b:.10g} {h:.10g}" for b, h in hb_points)
+    bids_text = " ".join(str(bid) for bid in bids)
+    b0_expr = f"{float(b0_z):.17g}"
+    abort_str = "True" if abort_not_converged else "False"
+
+    solver_block = f"""Solver 1
+  Exec Solver = Always
+  Equation = "mgdyn"
+  Procedure = "MagnetoDynamics" "WhitneyAVSolver"
+  Variable = "AV"
+  Use Piola Transform = Logical True
+  Fix Input Current Density = Logical false
+  Use Lagrange Gauge = Logical True
+  Lagrange Gauge Penalization Coefficient = Real 1.0
+  Use Tree Gauge = Logical False
+  Linear System Symmetric = Logical True
+  Linear System Solver = iterative
+  Linear System Iterative Method = bicgstab2
+  Linear System Preconditioning = none
+  Linear System Max Iterations = 5000
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Residual Output = 50
+  Nonlinear System Max Iterations = {int(max_iterations)}
+  Nonlinear System Convergence Tolerance = {float(nonlinear_tol):.17g}
+  Nonlinear System Newton After Iterations = {int(newton_after_iterations)}
+  Nonlinear System Relaxation Factor = {float(relaxation_factor):.17g}
+  Nonlinear System Abort Not Converged = Logical {abort_str}
+  Steady State Convergence Tolerance = 1e-11
+End
+
+Solver 2
+  Exec Solver = Always
+  Equation = "MGDynamicsCalc"
+  Procedure = "MagnetoDynamics" "MagnetoDynamicsCalcFields"
+  Potential Variable = String "AV"
+  Use Piola Transform = Logical True
+  Calculate Magnetic Field Strength = Logical True
+  Calculate Magnetic Flux Density = Logical True
+  Calculate Elemental Fields = Logical True
+  Linear System Solver = iterative
+  Linear System Iterative Method = cg
+  Linear System Preconditioning = none
+  Linear System Max Iterations = 3000
+  Linear System Convergence Tolerance = 1e-12
+End
+"""
+
+    return (
+        _header_and_simulation(mesh_dir)
+        + f"""
+Body 1
+  Target Bodies(1) = {int(air_body_id)}
+  Name = "Air"
+  Equation = 1
+  Material = 1
+End
+
+Body 2
+  Target Bodies(1) = {int(sphere_body_id)}
+  Name = "Sphere"
+  Equation = 1
+  Material = 2
+End
+
+Equation 1
+  Active Solvers(3) = 1 2 3
+End
+
+Material 1
+  Relative Permeability = 1.0
+  Relative Permittivity = 1.0
+  Electric Conductivity = 0.0
+End
+
+Material 2
+  H-B Curve = Variable "dummy"
+    Real Cubic Monotone
+{hb_lines}
+    End
+  Relative Permittivity = 1.0
+  Electric Conductivity = 0.0
+End
+
+{solver_block}
 {_output_solver(output_name)}
 Boundary Condition 1
   Target Boundaries({len(bids)}) = {bids_text}
