@@ -243,7 +243,9 @@ def test_sphere_box_mesh_requires_probe_radii_on_mesh(tmp_path: Path) -> None:
 
 def test_elmer_permeable_capabilities_and_refusals() -> None:
     engine = ElmerEngine()
-    assert engine.capabilities().materials == frozenset({"air", "linear_permeable"})
+    assert engine.capabilities().materials == frozenset(
+        {"air", "linear_permeable", "nonlinear_permeable"}
+    )
 
     sphere = Permeable(
         kind="sphere", dims={"radius": 0.01}, material="steel-team20", mu_r=100.0, name="core"

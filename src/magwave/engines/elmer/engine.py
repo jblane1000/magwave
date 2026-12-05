@@ -14,6 +14,7 @@ from ...cad.manifest import DEFECT_BLOCKING_KINDS
 from ...cad.roles import describe_defect
 from ...cases import Case, Coil, Permeable, UniformField
 from ...materials import load_library
+from ...materials.nonlinear import validate_bh_table
 from ...units import MU0
 from ..base import (
     E_CAD_MANIFEST_DEFECTS,
@@ -26,7 +27,12 @@ from ..base import (
     pick,
     raise_on_errors,
 )
-from .deck import loop_sif, sphere_uniform_field_sif, uniform_field_sif
+from .deck import (
+    loop_sif,
+    sphere_nonlinear_uniform_field_sif,
+    sphere_uniform_field_sif,
+    uniform_field_sif,
+)
 from .mesh import node_at, write_box_mesh, write_ogrid_mesh, write_sphere_box_mesh
 from .runtime import (
     DEFAULT_IMAGE,
@@ -35,6 +41,7 @@ from .runtime import (
     ensure_docker_image,
     format_provenance,
     image_digest,
+    nonlinear_convergence_from_log,
     solver_convergence_from_log,
     solver_version_from_log,
 )
@@ -42,6 +49,11 @@ from .vtu import read_nodal_vectors
 
 ENGINE_ID = "elmer"
 RUNG = "Tier 2"
+MATERIAL_MODELS = ("linear", "nonlinear")
+DEFAULT_MAX_ITERATIONS = 50
+DEFAULT_NONLINEAR_TOL = 1e-8
+DEFAULT_NEWTON_AFTER_ITERATIONS = 1
+DEFAULT_RELAXATION_FACTOR = 1.0
 
 E_REQUIRES_FULL_3D = "E_REQUIRES_FULL_3D"
 E_UNSUPPORTED_SOURCE = "E_UNSUPPORTED_SOURCE_TYPE"
@@ -50,6 +62,7 @@ E_UNSUPPORTED_MATERIAL = "E_UNSUPPORTED_MATERIAL"
 E_PROBE_OFF_MESH = "E_PROBE_OFF_MESH"
 E_ELMER_UNAVAILABLE = "E_ELMER_UNAVAILABLE"
 E_ELMER_FAILED = "E_ELMER_FAILED"
+E_NOT_CONVERGED = "E_NOT_CONVERGED"
 
 _RADIAL_FACTORS: tuple[float, ...] = (
     0.42,
@@ -156,6 +169,11 @@ class ElmerEngine:
         wire_half_thickness: float | None = None,
         n_side: int = 12,
         mesh_resolution: int = 1,
+        material_model: str = "linear",
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
+        tol: float = DEFAULT_NONLINEAR_TOL,
+        relaxation_factor: float = DEFAULT_RELAXATION_FACTOR,
+        newton_after_iterations: int = DEFAULT_NEWTON_AFTER_ITERATIONS,
     ) -> None:
         """Configure the Tier 2 Elmer engine.
 
@@ -186,6 +204,39 @@ class ElmerEngine:
             or mesh_resolution < 1
         ):
             raise ValueError(f"mesh_resolution must be an integer >= 1, got {mesh_resolution!r}")
+        if material_model not in MATERIAL_MODELS:
+            raise ValueError(
+                f"material_model must be one of {MATERIAL_MODELS}, got {material_model!r}"
+            )
+        if (
+            isinstance(max_iterations, bool)
+            or not isinstance(max_iterations, int)
+            or max_iterations < 1
+        ):
+            raise ValueError(f"max_iterations must be an integer >= 1, got {max_iterations!r}")
+        if (
+            isinstance(tol, bool)
+            or not isinstance(tol, int | float)
+            or not math.isfinite(float(tol))
+            or float(tol) <= 0.0
+        ):
+            raise ValueError(f"tol must be positive and finite, got {tol!r}")
+        if (
+            isinstance(relaxation_factor, bool)
+            or not isinstance(relaxation_factor, int | float)
+            or not math.isfinite(float(relaxation_factor))
+            or float(relaxation_factor) <= 0.0
+            or float(relaxation_factor) > 1.0
+        ):
+            raise ValueError(f"relaxation_factor must be in (0, 1], got {relaxation_factor!r}")
+        if (
+            isinstance(newton_after_iterations, bool)
+            or not isinstance(newton_after_iterations, int)
+            or newton_after_iterations < 0
+        ):
+            raise ValueError(
+                f"newton_after_iterations must be an integer >= 0, got {newton_after_iterations!r}"
+            )
 
         self._image = image.strip()
         self._allow_pull = bool(allow_pull)
@@ -194,12 +245,42 @@ class ElmerEngine:
         )
         self._n_side = int(n_side)
         self._mesh_resolution = int(mesh_resolution)
+        self._material_model = material_model
+        self._max_iterations = int(max_iterations)
+        self._tol = float(tol)
+        self._relaxation_factor = float(relaxation_factor)
+        self._newton_after_iterations = int(newton_after_iterations)
         self._version = "ElmerSolver (pinned at solve time)"
 
     @property
     def mesh_resolution(self) -> int:
         """Structured near-field mesh refinement factor (1 is Phase A1's baseline mesh)."""
         return self._mesh_resolution
+
+    @property
+    def material_model(self) -> str:
+        """Selected permeable material law (``'linear'`` or ``'nonlinear'``)."""
+        return self._material_model
+
+    @property
+    def max_iterations(self) -> int:
+        """Maximum nonlinear iterations allowed for nonlinear solves."""
+        return self._max_iterations
+
+    @property
+    def tol(self) -> float:
+        """Relative change convergence tolerance for nonlinear solves."""
+        return self._tol
+
+    @property
+    def relaxation_factor(self) -> float:
+        """Nonlinear relaxation factor in ``(0, 1]``."""
+        return self._relaxation_factor
+
+    @property
+    def newton_after_iterations(self) -> int:
+        """Picard iterations before switching to Newton linearization."""
+        return self._newton_after_iterations
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -211,7 +292,7 @@ class ElmerEngine:
             quantities=frozenset({"B"}),
             force_methods=(),
             engine_version=self._version,
-            materials=frozenset({"air", "linear_permeable"}),
+            materials=frozenset({"air", "linear_permeable", "nonlinear_permeable"}),
         )
 
     def validate(self, case: Case) -> list[Problem]:
@@ -318,25 +399,70 @@ class ElmerEngine:
                     )
                 )
                 continue
-            try:
-                mat, _ = load_library().with_override(comp.material, comp.mu_r)
-            except ValueError as exc:
-                problems.append(
-                    Problem(
-                        E_UNSUPPORTED_MATERIAL,
-                        f"{case.name}: {label} material error: {exc}",
-                        "error",
+            if self._material_model == "nonlinear":
+                if comp.mu_r is not None:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: {label} specifies linear mu_r override ({comp.mu_r:g}), "
+                            "which cannot be combined with material_model='nonlinear'",
+                            "error",
+                        )
                     )
-                )
-                continue
-            if not math.isfinite(mat.mu_r) or mat.mu_r <= 0.0:
-                problems.append(
-                    Problem(
-                        E_UNSUPPORTED_MATERIAL,
-                        f"{case.name}: {label} requires a positive finite linear mu_r",
-                        "error",
+                    continue
+                try:
+                    mat = load_library().get(comp.material)
+                except ValueError as exc:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: {label} material error: {exc}",
+                            "error",
+                        )
                     )
-                )
+                    continue
+                if mat.bh_table is None:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: {label} material {mat.name!r} has no B-H table data; "
+                            "cannot solve with material_model='nonlinear' "
+                            "(will not downgrade to linear_permeable)",
+                            "error",
+                        )
+                    )
+                    continue
+                try:
+                    validate_bh_table(mat.bh_table, mat.name)
+                except ValueError as exc:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: {label}: {exc}",
+                            "error",
+                        )
+                    )
+                    continue
+            else:
+                try:
+                    mat, _ = load_library().with_override(comp.material, comp.mu_r)
+                except ValueError as exc:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: {label} material error: {exc}",
+                            "error",
+                        )
+                    )
+                    continue
+                if not math.isfinite(mat.mu_r) or mat.mu_r <= 0.0:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: {label} requires a positive finite linear mu_r",
+                            "error",
+                        )
+                    )
         if permeables and any(isinstance(src, Coil) for src in sources):
             problems.append(
                 Problem(
@@ -514,7 +640,6 @@ class ElmerEngine:
             if math.hypot(probe.point[0] - cx, probe.point[1] - cy) < 1e-12 * radius
             and abs(probe.point[2] - cz) > radius
         ]
-        mat, _ = load_library().with_override(permeable.material, permeable.mu_r)
         b0_z = MU0 * float(uniform.h0)
         mesh_info = write_sphere_box_mesh(
             mesh_dir,
@@ -527,15 +652,36 @@ class ElmerEngine:
             center=permeable.center,
             body_ids=(1, 2),
         )
-        sif_text = sphere_uniform_field_sif(
-            b0_z=b0_z,
-            mu_r=float(mat.mu_r),
-            outer_boundary_ids=(1, 2, 3, 4, 5, 6),
-            output_name="result",
-            mesh_dir="mesh",
-            air_body_id=1,
-            sphere_body_id=2,
-        )
+        if self._material_model == "nonlinear":
+            mat = load_library().get(permeable.material)
+            assert mat.bh_table is not None  # guarded by validate()
+            sif_text = sphere_nonlinear_uniform_field_sif(
+                b0_z=b0_z,
+                bh_table=mat.bh_table,
+                material_name=mat.name,
+                outer_boundary_ids=(1, 2, 3, 4, 5, 6),
+                output_name="result",
+                mesh_dir="mesh",
+                air_body_id=1,
+                sphere_body_id=2,
+                saturation_B=mat.saturation_B,
+                max_iterations=self._max_iterations,
+                nonlinear_tol=self._tol,
+                newton_after_iterations=self._newton_after_iterations,
+                relaxation_factor=self._relaxation_factor,
+                abort_not_converged=True,
+            )
+        else:
+            mat, _ = load_library().with_override(permeable.material, permeable.mu_r)
+            sif_text = sphere_uniform_field_sif(
+                b0_z=b0_z,
+                mu_r=float(mat.mu_r),
+                outer_boundary_ids=(1, 2, 3, 4, 5, 6),
+                output_name="result",
+                mesh_dir="mesh",
+                air_body_id=1,
+                sphere_body_id=2,
+            )
         return mesh_info, sif_text, "sphere_box"
 
     def solve(self, case: Case) -> Result:
@@ -644,6 +790,27 @@ class ElmerEngine:
             log_text = (
                 solve_log_path.read_text(encoding="utf-8", errors="replace") if has_log else ""
             )
+            is_nonlinear = bool(permeables and self._material_model == "nonlinear")
+            if is_nonlinear:
+                nl_converged, nl_iters, nl_final_res, nl_history = nonlinear_convergence_from_log(
+                    log_text,
+                    tol=self._tol,
+                    max_iterations=self._max_iterations,
+                )
+                if not nl_converged:
+                    raise EngineError(
+                        ENGINE_ID,
+                        [
+                            Problem(
+                                E_NOT_CONVERGED,
+                                f"{case.name}: Elmer nonlinear solver did not converge "
+                                f"(converged: NO, iterations={nl_iters}, cap={self._max_iterations}, "
+                                f"final_relative_residual={nl_final_res:.6e}, tol={self._tol:.6e}); "
+                                "no result produced",
+                                "error",
+                            )
+                        ],
+                    )
             vtu_path = workdir / "result.vtu"
             if "SOLVED" not in proc.stdout or not vtu_path.exists():
                 tail = log_text[-1200:] if log_text else _one_line(proc.stderr or proc.stdout)
@@ -688,27 +855,52 @@ class ElmerEngine:
             )
 
         self._version = format_provenance(solver_version, self._image, digest)
-        convergence = ConvergenceInfo(
-            iterations=iterations,
-            final_relative_residual=final_rel_res,
-            residual_history=res_history,
-            nodes=int(mesh_info["nodes"]),
-            elements=int(mesh_info["elements"]),
-            interface_nodes=0,
-            solver="Elmer WhitneyAVSolver 3D",
-            relaxation="none",
-            material_model="linear",
-        )
+        if is_nonlinear:
+            mat = load_library().get(permeables[0].material)
+            material_desc = f"{mat.name} nonlinear H-B (Real Cubic Monotone)" + (
+                f", Ms={mat.saturation_B:g} T" if mat.saturation_B is not None else ""
+            )
+            convergence = ConvergenceInfo(
+                iterations=nl_iters,
+                final_relative_residual=nl_final_res,
+                residual_history=nl_history,
+                nodes=int(mesh_info["nodes"]),
+                elements=int(mesh_info["elements"]),
+                interface_nodes=0,
+                solver="Elmer WhitneyAVSolver 3D (Newton-Raphson)",
+                relaxation=(
+                    f"Nonlinear System Relaxation Factor = {self._relaxation_factor:g}, "
+                    f"Newton after {self._newton_after_iterations} iter(s)"
+                ),
+                material_model=material_desc,
+            )
+            method = (
+                "Elmer 3D WhitneyAVSolver + Lagrange gauge + Piola transform "
+                "(nonlinear Newton-Raphson, bicgstab2)"
+            )
+        else:
+            convergence = ConvergenceInfo(
+                iterations=iterations,
+                final_relative_residual=final_rel_res,
+                residual_history=res_history,
+                nodes=int(mesh_info["nodes"]),
+                elements=int(mesh_info["elements"]),
+                interface_nodes=0,
+                solver="Elmer WhitneyAVSolver 3D",
+                relaxation="none",
+                material_model="linear",
+            )
+            method = "Elmer 3D WhitneyAVSolver + Lagrange gauge (iterative bicgstab2)"
         result = Result(
             engine_id=ENGINE_ID,
             engine_version=self._version,
             rung=RUNG,
-            method="Elmer 3D WhitneyAVSolver + Lagrange gauge (iterative bicgstab2)",
+            method=method,
             samples=tuple(samples),
             problems=tuple(warnings),
             convergence=convergence,
         )
-        report = {
+        report: dict[str, Any] = {
             "nodes": int(mesh_info["nodes"]),
             "elements": int(mesh_info["elements"]),
             "mesh_kind": mesh_kind,
@@ -717,6 +909,12 @@ class ElmerEngine:
             "wall_time_s": wall_time_s,
             "probes": probe_reports,
         }
+        if is_nonlinear:
+            report["converged"] = True
+            report["iterations"] = nl_iters
+            report["final_relative_residual"] = nl_final_res
+            report["residual_history"] = list(nl_history)
+            report["material_model"] = convergence.material_model
         return result, report
 
     def close(self) -> None:
