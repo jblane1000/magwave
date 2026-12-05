@@ -433,12 +433,12 @@ def test_mapper_does_not_borrow_the_next_constraints_tag(tmp_path):
 
 def test_mapper_counts_on_this_tree():
     """Breaks if any ADR constraint count drifts from the tagged repository state."""
-    # Pinned repository ADR constraint counts after triaging ADRs 0006-0009 and adding ADRs 0014-0015.
+    # Pinned repository ADR constraint counts after triaging ADRs 0006-0009 and adding ADRs 0014-0016.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 100
-    assert payload["enforced"] == 78
+    assert payload["constraints"] == 109
+    assert payload["enforced"] == 87
     assert payload["untagged"] == 0
     assert payload["prose_only"] == 22
     assert payload["dangling"] == []

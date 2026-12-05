@@ -94,7 +94,7 @@ def test_elmer_capabilities_honest_for_phase_a1() -> None:
     assert caps.magnet_kinds == frozenset()
     assert caps.quantities == frozenset({"B"})
     assert caps.force_methods == ()
-    assert caps.materials == frozenset({"air", "linear_permeable"})  # A2 declares linear_permeable
+    assert caps.materials == frozenset({"air", "linear_permeable", "nonlinear_permeable"})
 
 
 def test_elmer_validate_refusals() -> None:
@@ -435,11 +435,17 @@ def test_cli_elmer_refusals_and_dry_run(tmp_path: Path, capsys: pytest.CaptureFi
     assert rc == 1
     assert "--element-size does not apply to --engine elmer" in cap.err
 
-    # --max-iterations refused with exit 1.
-    rc = cli_main(["run", str(case_path), "--engine", "elmer", "--max-iterations", "10"])
+    # --max-iterations is forwarded for run --engine elmer (positive integer required).
+    rc = cli_main(
+        ["run", str(case_path), "--engine", "elmer", "--max-iterations", "10", "--dry-run"]
+    )
     cap = capsys.readouterr()
-    assert rc == 1
-    assert "--max-iterations does not apply to --engine elmer" in cap.err
+    assert rc == 0
+    assert "would solve case" in cap.out
+
+    with pytest.raises(SystemExit) as bad_max_iter:
+        cli_main(["run", str(case_path), "--engine", "elmer", "--max-iterations", "0"])
+    assert bad_max_iter.value.code == 2
 
     # solve --grid / --points / --format refused with exit 2.
     rc = cli_main(["solve", str(case_path), "--engine", "elmer", "--points", "0,0,0"])

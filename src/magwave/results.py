@@ -16,7 +16,7 @@ from typing import Any
 
 from . import __version__
 from .cases import Case
-from .engines.base import Capabilities, Result, Sample
+from .engines.base import Capabilities, ConvergenceInfo, Result, Sample
 from .report import _units_summary
 
 RESULTS_SCHEMA = "magwave.results/1"
@@ -43,6 +43,7 @@ def write_results(
     *,
     results_dir: str | Path | None = None,
     allow_cad_defects: bool = False,
+    convergence: ConvergenceInfo | None = None,
 ) -> tuple[Path, Path]:
     """Write deterministic JSON and CSV results artefacts with provenance.
 
@@ -95,6 +96,18 @@ def write_results(
         "schema": RESULTS_SCHEMA,
         "units": units,
     }
+    if convergence is not None:
+        payload["convergence"] = {
+            "converged": True,
+            "elements": int(convergence.elements),
+            "final_relative_residual": float(convergence.final_relative_residual),
+            "iterations": int(convergence.iterations),
+            "material_model": convergence.material_model,
+            "nodes": int(convergence.nodes),
+            "relaxation": convergence.relaxation,
+            "residual_history": [float(val) for val in convergence.residual_history],
+            "solver": convergence.solver,
+        }
     attestation: str | None = None
     if case.manifest is not None:
         attested = case.manifest.import_digest is not None
@@ -119,6 +132,14 @@ def write_results(
         f"# case: {case.name}",
         f"# case_sha256: {case_sha256}",
     ]
+    if convergence is not None:
+        csv_lines.append(
+            "# convergence: converged=YES "
+            f"iterations={int(convergence.iterations)} "
+            f"final_relative_residual={float(convergence.final_relative_residual):.6e} "
+            f"nodes={int(convergence.nodes)} "
+            f"elements={int(convergence.elements)}"
+        )
     if case.manifest is not None and case.manifest.defects:
         if allow_cad_defects:
             csv_lines.append(

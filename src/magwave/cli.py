@@ -154,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         type=int,
         default=None,
-        help="bench/run/solve/report/converge --engine fem2d: maximum nonlinear Newton iterations",
+        help="bench/run/solve/report/converge --engine fem2d|elmer: maximum nonlinear iterations",
     )
     parser.add_argument(
         "--out",
@@ -294,6 +294,7 @@ def _write_solve_results(
     results_dir: str | None,
     *,
     allow_cad_defects: bool = False,
+    convergence=None,
 ) -> None:
     """Write ``.results.json`` and ``.results.csv`` and announce both paths on stderr."""
     from .results import results_paths, write_results
@@ -306,6 +307,7 @@ def _write_solve_results(
             samples,
             results_dir=results_dir,
             allow_cad_defects=allow_cad_defects,
+            convergence=convergence,
         )
     except OSError as exc:
         target = results_dir if results_dir is not None else str(results_paths(case_path, None)[0])
@@ -398,7 +400,10 @@ def _make_engine(
     if name == "elmer":
         import importlib
 
-        return importlib.import_module(".engines.elmer", __package__).ElmerEngine()
+        elmer_kwargs: dict[str, object] = {"material_model": material_model}
+        if max_iterations is not None:
+            elmer_kwargs["max_iterations"] = max_iterations
+        return importlib.import_module(".engines.elmer", __package__).ElmerEngine(**elmer_kwargs)  # type: ignore[arg-type]
     raise ValueError(f"unknown engine {name!r}")  # pragma: no cover - argparse choices
 
 
@@ -742,6 +747,7 @@ def _run_solve_fem2d(
 def _run_solve_elmer(
     case_path: str,
     *,
+    max_iterations: int | None = None,
     results_dir: str | None = None,
     allow_cad_defects: bool = False,
 ) -> int:
@@ -754,7 +760,12 @@ def _run_solve_elmer(
     if refused is not None:
         return refused
     engine_case = _case_for_engine(case, allow_cad_defects)
-    engine = _make_engine("elmer")
+    material_model = _detect_fem2d_material_model(engine_case)
+    engine = _make_engine(
+        "elmer",
+        max_iterations=max_iterations,
+        material_model=material_model,
+    )
     problems = engine.validate(engine_case)
     errors = errors_in(problems)
     if errors:
@@ -771,6 +782,7 @@ def _run_solve_elmer(
     result = engine.solve(engine_case)
     for problem in result.problems:
         print(f"magwave solve: {problem}", file=sys.stderr)
+    nl_conv = result.convergence if material_model == "nonlinear" else None
     _write_solve_results(
         case_path,
         case,
@@ -778,7 +790,15 @@ def _run_solve_elmer(
         result.samples,
         results_dir,
         allow_cad_defects=allow_cad_defects,
+        convergence=nl_conv,
     )
+    if nl_conv is not None:
+        print(
+            "convergence: converged=YES  "
+            f"iterations={nl_conv.iterations}  "
+            f"final_relative_residual={nl_conv.final_relative_residual:.6e}  "
+            f"nodes={nl_conv.nodes}  elements={nl_conv.elements}"
+        )
     for index, (probe, sample) in enumerate(zip(case.probes, result.samples, strict=True)):
         point_text = ", ".join(repr(float(coord)) for coord in probe.point)
         value = float(result.value(index, probe.component))
@@ -820,6 +840,8 @@ def _run_report(
     if engine_name == "fem2d":
         material_model = _detect_fem2d_material_model(engine_case)
         effective_size = _resolve_element_size(engine_case, element_size)
+    elif engine_name == "elmer":
+        material_model = _detect_fem2d_material_model(engine_case)
     engine = _make_engine(
         engine_name,
         element_size=effective_size,
@@ -1102,6 +1124,8 @@ def _run_run(
     if engine_name == "fem2d":
         material_model = _detect_fem2d_material_model(engine_case)
         effective_size = _resolve_element_size(engine_case, element_size)
+    elif engine_name == "elmer":
+        material_model = _detect_fem2d_material_model(engine_case)
 
     engine = _make_engine(
         engine_name,
@@ -1141,6 +1165,9 @@ def _run_run(
 
     for problem in result.problems:
         print(f"magwave run: {problem}", file=sys.stderr)
+    nl_conv = (
+        result.convergence if (engine_name == "elmer" and material_model == "nonlinear") else None
+    )
     _write_solve_results(
         case_path,
         case,
@@ -1148,8 +1175,16 @@ def _run_run(
         result.samples,
         results_dir,
         allow_cad_defects=allow_cad_defects,
+        convergence=nl_conv,
     )
     print(f"case: {case.name}  engine: {result.engine_id} {result.engine_version} ({result.rung})")
+    if nl_conv is not None:
+        print(
+            "convergence: converged=YES  "
+            f"iterations={nl_conv.iterations}  "
+            f"final_relative_residual={nl_conv.final_relative_residual:.6e}  "
+            f"nodes={nl_conv.nodes}  elements={nl_conv.elements}"
+        )
     for index, (probe, sample) in enumerate(zip(case.probes, result.samples, strict=True)):
         point_text = ", ".join(repr(float(coord)) for coord in probe.point)
         value = float(result.value(index, probe.component))
@@ -1388,6 +1423,7 @@ def _dispatch(
                 return 2
             return _run_solve_elmer(
                 args.case,
+                max_iterations=args.max_iterations,
                 results_dir=args.results_dir,
                 allow_cad_defects=args.allow_cad_defects,
             )
@@ -1559,20 +1595,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.max_iterations is not None:
         effective_engine = (args.engine or "fem2d") if args.command == "converge" else args.engine
-        if effective_engine == "elmer":
-            print(
-                f"magwave {args.command}: --max-iterations does not apply to --engine elmer "
-                "(the Elmer adapter configures its own linear solver iterations)",
-                file=sys.stderr,
-            )
-            return 1
         if (
             args.command not in ("bench", "run", "solve", "report", "converge")
-            or effective_engine != "fem2d"
+            or effective_engine not in ("fem2d", "elmer")
+            or (effective_engine == "elmer" and args.command not in ("run", "solve", "report"))
         ):
             parser.error(
                 "--max-iterations is valid only with bench, run, solve, report or converge "
-                "and --engine fem2d"
+                "and --engine fem2d (or run, solve, report with --engine elmer)"
             )
         if args.max_iterations < 1:
             parser.error("--max-iterations must be a positive integer (>= 1)")
