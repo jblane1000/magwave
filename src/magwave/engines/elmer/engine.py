@@ -12,7 +12,7 @@ from typing import Any
 
 from ...cad.manifest import DEFECT_BLOCKING_KINDS
 from ...cad.roles import describe_defect
-from ...cases import Case, Coil, Permeable, UniformField
+from ...cases import Case, Coil, Magnet, Permeable, UniformField
 from ...materials import load_library
 from ...materials.nonlinear import validate_bh_table
 from ...units import MU0
@@ -29,6 +29,7 @@ from ..base import (
 )
 from .deck import (
     loop_sif,
+    sphere_magnet_sif,
     sphere_nonlinear_uniform_field_sif,
     sphere_uniform_field_sif,
     uniform_field_sif,
@@ -174,6 +175,8 @@ class ElmerEngine:
         tol: float = DEFAULT_NONLINEAR_TOL,
         relaxation_factor: float = DEFAULT_RELAXATION_FACTOR,
         newton_after_iterations: int = DEFAULT_NEWTON_AFTER_ITERATIONS,
+        box_half_extent: float | None = None,
+        inner_box_half: float | None = None,
     ) -> None:
         """Configure the Tier 2 Elmer engine.
 
@@ -237,6 +240,22 @@ class ElmerEngine:
             raise ValueError(
                 f"newton_after_iterations must be an integer >= 0, got {newton_after_iterations!r}"
             )
+        if box_half_extent is not None and (
+            isinstance(box_half_extent, bool)
+            or not isinstance(box_half_extent, int | float)
+            or not math.isfinite(float(box_half_extent))
+            or float(box_half_extent) <= 0.0
+        ):
+            raise ValueError(
+                f"box_half_extent must be positive and finite, got {box_half_extent!r}"
+            )
+        if inner_box_half is not None and (
+            isinstance(inner_box_half, bool)
+            or not isinstance(inner_box_half, int | float)
+            or not math.isfinite(float(inner_box_half))
+            or float(inner_box_half) <= 0.0
+        ):
+            raise ValueError(f"inner_box_half must be positive and finite, got {inner_box_half!r}")
 
         self._image = image.strip()
         self._allow_pull = bool(allow_pull)
@@ -250,6 +269,8 @@ class ElmerEngine:
         self._tol = float(tol)
         self._relaxation_factor = float(relaxation_factor)
         self._newton_after_iterations = int(newton_after_iterations)
+        self._box_half_extent = None if box_half_extent is None else float(box_half_extent)
+        self._inner_box_half = None if inner_box_half is None else float(inner_box_half)
         self._version = "ElmerSolver (pinned at solve time)"
 
     @property
@@ -282,12 +303,22 @@ class ElmerEngine:
         """Picard iterations before switching to Newton linearization."""
         return self._newton_after_iterations
 
+    @property
+    def box_half_extent(self) -> float | None:
+        """Optional explicit half-extent [m] of the enclosing box for sphere magnets."""
+        return self._box_half_extent
+
+    @property
+    def inner_box_half(self) -> float | None:
+        """Optional fixed inner box half-extent [m] for nested truncation sweeps."""
+        return self._inner_box_half
+
     def capabilities(self) -> Capabilities:
         return Capabilities(
             engine_id=ENGINE_ID,
             rung=RUNG,
-            source_types=frozenset({"coil", "uniform_field"}),
-            magnet_kinds=frozenset(),
+            source_types=frozenset({"coil", "magnet", "uniform_field"}),
+            magnet_kinds=frozenset({"sphere"}),
             coil_kinds=frozenset({"loop"}),
             quantities=frozenset({"B"}),
             force_methods=(),
@@ -333,10 +364,10 @@ class ElmerEngine:
                         )
                     )
 
-        # 3. Component kinds: exactly one source (UniformField or single-turn loop Coil)
-        #    and at most one Permeable sphere paired with UniformField.
+        # 3. Component kinds: exactly one source (UniformField, single-turn loop Coil, or
+        #    sphere Magnet) and at most one Permeable sphere paired with UniformField.
         component_kind_errors = False
-        sources: list[UniformField | Coil] = []
+        sources: list[UniformField | Coil | Magnet] = []
         permeables: list[tuple[int, Permeable]] = []
         for index, component in enumerate(case.components):
             if isinstance(component, UniformField):
@@ -355,6 +386,106 @@ class ElmerEngine:
                     )
                 else:
                     sources.append(component)
+                continue
+            if isinstance(component, Magnet):
+                if component.kind != "sphere":
+                    component_kind_errors = True
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_SOURCE,
+                            f"{case.name}: component #{index} ({type(component).__name__}) has "
+                            f"kind={component.kind!r}; ElmerEngine supports 'sphere' magnets only",
+                            "error",
+                        )
+                    )
+                    continue
+                sources.append(component)
+                if component.demag_curve is not None:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: component #{index} ({component.name or 'magnet'}) "
+                            f"declares demag_curve={component.demag_curve!r}; ElmerEngine supports "
+                            "linear permanent magnetisation only",
+                            "error",
+                        )
+                    )
+                    continue
+                if self._material_model == "nonlinear":
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: component #{index} ({component.name or 'magnet'}) "
+                            "cannot run with material_model='nonlinear'; permanent magnets use "
+                            "linear recoil permeability",
+                            "error",
+                        )
+                    )
+                    continue
+                radius = float(component.dims["radius"])
+                cx, cy, cz = component.center
+                max_probe_coord = max(
+                    (
+                        max(
+                            abs(p.point[0] - cx),
+                            abs(p.point[1] - cy),
+                            abs(p.point[2] - cz),
+                        )
+                        for p in case.probes
+                    ),
+                    default=0.0,
+                )
+                if self._box_half_extent is not None:
+                    if self._box_half_extent <= radius:
+                        problems.append(
+                            Problem(
+                                E_UNSUPPORTED_SOURCE,
+                                f"{case.name}: box_half_extent={self._box_half_extent:g} m must "
+                                f"exceed sphere radius={radius:g} m",
+                                "error",
+                            )
+                        )
+                        continue
+                    if max_probe_coord >= self._box_half_extent:
+                        problems.append(
+                            Problem(
+                                E_PROBE_OFF_MESH,
+                                f"{case.name}: probe coordinate {max_probe_coord:g} m lies on or "
+                                f"outside box_half_extent={self._box_half_extent:g} m",
+                                "error",
+                            )
+                        )
+                        continue
+                resolved_box_half = (
+                    self._box_half_extent
+                    if self._box_half_extent is not None
+                    else max(10.0 * radius, 2.0 * max_probe_coord)
+                )
+                if self._inner_box_half is not None:
+                    if not (radius < self._inner_box_half <= resolved_box_half):
+                        problems.append(
+                            Problem(
+                                E_UNSUPPORTED_SOURCE,
+                                f"{case.name}: inner_box_half={self._inner_box_half:g} m must "
+                                f"satisfy radius < inner_box_half <= box_half ({resolved_box_half:g} m)",
+                                "error",
+                            )
+                        )
+                        continue
+                    for p in case.probes:
+                        pr = math.sqrt(
+                            (p.point[0] - cx) ** 2 + (p.point[1] - cy) ** 2 + (p.point[2] - cz) ** 2
+                        )
+                        if pr > radius and pr >= self._inner_box_half:
+                            problems.append(
+                                Problem(
+                                    E_PROBE_OFF_MESH,
+                                    f"{case.name}: exterior probe {p.point} at radius {pr:g} m "
+                                    f"is not strictly inside inner_box_half={self._inner_box_half:g} m",
+                                    "error",
+                                )
+                            )
+                            break
                 continue
             if isinstance(component, Permeable):
                 permeables.append((index, component))
@@ -463,12 +594,12 @@ class ElmerEngine:
                             "error",
                         )
                     )
-        if permeables and any(isinstance(src, Coil) for src in sources):
+        if permeables and any(isinstance(src, Coil | Magnet) for src in sources):
             problems.append(
                 Problem(
                     E_UNSUPPORTED_MATERIAL,
                     f"{case.name}: the A2 mesher meshes a single sphere in a uniform applied "
-                    "field; a loop plus a permeable body is Phase B",
+                    "field; a loop or magnet plus a permeable body is Phase B",
                     "error",
                 )
             )
@@ -684,6 +815,77 @@ class ElmerEngine:
             )
         return mesh_info, sif_text, "sphere_box"
 
+    def _prepare_magnet_sphere(
+        self,
+        case: Case,
+        magnet: Magnet,
+        mesh_dir: Path,
+    ) -> tuple[dict[str, int], str, str]:
+        radius = float(magnet.dims["radius"])
+        cx, cy, cz = magnet.center
+        max_probe_coord = max(
+            (
+                max(
+                    abs(probe.point[0] - cx),
+                    abs(probe.point[1] - cy),
+                    abs(probe.point[2] - cz),
+                )
+                for probe in case.probes
+            ),
+            default=0.0,
+        )
+        box_half = (
+            self._box_half_extent
+            if self._box_half_extent is not None
+            else max(10.0 * radius, 2.0 * max_probe_coord)
+        )
+        res = self.mesh_resolution
+        n_face = _SPHERE_FACE_BASE * res
+        shell_layers = 3 * res
+        outer_layers = (10 if self._inner_box_half is not None else 8) * res
+
+        axis_probe_radii: list[float] = []
+        tol = 1e-12 * radius
+        for probe in case.probes:
+            dx = probe.point[0] - cx
+            dy = probe.point[1] - cy
+            dz = probe.point[2] - cz
+            r_probe = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if r_probe <= radius + tol:
+                continue
+            zero_axes = sum(abs(coord) < tol for coord in (dx, dy, dz))
+            if zero_axes == 2 and not any(abs(r_probe - seen) <= tol for seen in axis_probe_radii):
+                axis_probe_radii.append(r_probe)
+
+        mesh_info = write_sphere_box_mesh(
+            mesh_dir,
+            sphere_radius=radius,
+            box_half=box_half,
+            n_face=n_face,
+            shell_layers=shell_layers,
+            outer_layers=outer_layers,
+            axis_probe_radii=axis_probe_radii,
+            center=magnet.center,
+            body_ids=(1, 2),
+            inner_box_half=self._inner_box_half,
+        )
+        mu_r = 1.0 if magnet.mu_r is None else float(magnet.mu_r)
+        magnetization = (
+            float(magnet.br[0]) / MU0,
+            float(magnet.br[1]) / MU0,
+            float(magnet.br[2]) / MU0,
+        )
+        sif_text = sphere_magnet_sif(
+            magnetization=magnetization,
+            mu_r=mu_r,
+            outer_boundary_ids=(1, 2, 3, 4, 5, 6),
+            output_name="result",
+            mesh_dir="mesh",
+            air_body_id=1,
+            sphere_body_id=2,
+        )
+        return mesh_info, sif_text, "sphere_box"
+
     def solve(self, case: Case) -> Result:
         """Validate ``case``, invoke Elmer in Docker, and return nodal probe samples."""
         result, _ = self.solve_with_report(case)
@@ -711,11 +913,17 @@ class ElmerEngine:
             os.chmod(mesh_dir, 0o777)  # noqa: S103
 
             permeables = [comp for comp in case.components if isinstance(comp, Permeable)]
-            sources = [comp for comp in case.components if isinstance(comp, UniformField | Coil)]
+            sources = [
+                comp for comp in case.components if isinstance(comp, UniformField | Coil | Magnet)
+            ]
             component = sources[0]
             if permeables and isinstance(component, UniformField):
                 mesh_info, sif_text, mesh_kind = self._prepare_sphere(
                     case, component, permeables[0], mesh_dir
+                )
+            elif isinstance(component, Magnet):
+                mesh_info, sif_text, mesh_kind = self._prepare_magnet_sphere(
+                    case, component, mesh_dir
                 )
             elif isinstance(component, UniformField):
                 mesh_info, sif_text, mesh_kind = self._prepare_uniform_field(

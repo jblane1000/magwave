@@ -292,7 +292,11 @@ def _validate_component(
 
     if comp_type == "magnet":
         _check_keys(
-            item, where, ("type", "kind", "dims", "br"), ("center", "demag_curve", "name"), errors
+            item,
+            where,
+            ("type", "kind", "dims", "br"),
+            ("center", "demag_curve", "mu_r", "name"),
+            errors,
         )
         kind = _check_text(item["kind"], f"{where}.kind", errors) if "kind" in item else None
         if kind is not None and kind not in MAGNET_DIMS:
@@ -325,6 +329,10 @@ def _validate_component(
             _check_triple(item["center"], f"{where}.center", errors)
         if "demag_curve" in item and item["demag_curve"] is not None:
             _check_text(item["demag_curve"], f"{where}.demag_curve", errors)
+        if "mu_r" in item and item["mu_r"] is not None:
+            mu_r = _check_number(item["mu_r"], f"{where}.mu_r", errors)
+            if mu_r is not None and mu_r <= 0.0:
+                _add(errors, f"{where}.mu_r", "must be positive (> 0)")
         return comp_type, _check_required_name(item, where, errors)
 
     if comp_type == "coil":
