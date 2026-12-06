@@ -489,3 +489,95 @@ Boundary Condition 1
 End
 """
     )
+
+
+def sphere_magnet_sif(
+    *,
+    magnetization: tuple[float, float, float],
+    mu_r: float,
+    outer_boundary_ids: Sequence[int],
+    output_name: str,
+    mesh_dir: str = "mesh",
+    air_body_id: int = 1,
+    sphere_body_id: int = 2,
+) -> str:
+    """Build a 3D Elmer SIF deck for a uniformly magnetised sphere in an air box.
+
+    Confirmed against ``/usr/share/elmersolver/lib/SOLVER.KEYWORDS`` (``Material:Real:
+    'Magnetization 1'``, ``'Magnetization 2'``, ``'Magnetization 3'``) and the Elmer
+    Models Manual *MagnetoDynamics* chapter (``WhitneyAVSolver``). Elmer uses
+    ``B = mu0 * mu_r * (H + M_elmer)``, whereas ``B = mu0 * mu_r * H + mu0 * Mp``
+    requires ``M_elmer = Mp / mu_r`` when ``mu_r != 1``.
+    """
+    bids = list(outer_boundary_ids)
+    if not bids:
+        raise ValueError("outer_boundary_ids must not be empty")
+    if (
+        isinstance(mu_r, bool)
+        or not isinstance(mu_r, int | float)
+        or not math.isfinite(float(mu_r))
+        or float(mu_r) <= 0.0
+    ):
+        raise ValueError(f"mu_r must be finite and > 0, got {mu_r!r}")
+    if len(magnetization) != 3 or any(
+        isinstance(val, bool) or not isinstance(val, int | float) or not math.isfinite(float(val))
+        for val in magnetization
+    ):
+        raise ValueError(f"magnetization must be 3 finite numbers, got {magnetization!r}")
+    if int(air_body_id) == int(sphere_body_id):
+        raise ValueError("air_body_id and sphere_body_id must be distinct")
+
+    mur_val = float(mu_r)
+    m_elmer = (
+        float(magnetization[0]) / mur_val,
+        float(magnetization[1]) / mur_val,
+        float(magnetization[2]) / mur_val,
+    )
+    bids_text = " ".join(str(bid) for bid in bids)
+    return (
+        _header_and_simulation(mesh_dir)
+        + f"""
+Body 1
+  Target Bodies(1) = {int(air_body_id)}
+  Name = "Air"
+  Equation = 1
+  Material = 1
+End
+
+Body 2
+  Target Bodies(1) = {int(sphere_body_id)}
+  Name = "Sphere"
+  Equation = 1
+  Material = 2
+End
+
+Equation 1
+  Active Solvers(3) = 1 2 3
+End
+
+Material 1
+  Relative Permeability = 1.0
+  Relative Permittivity = 1.0
+  Electric Conductivity = 0.0
+End
+
+Material 2
+  Relative Permeability = {mur_val:.17g}
+  Magnetization 1 = Real {m_elmer[0]:.17g}
+  Magnetization 2 = Real {m_elmer[1]:.17g}
+  Magnetization 3 = Real {m_elmer[2]:.17g}
+  Relative Permittivity = 1.0
+  Electric Conductivity = 0.0
+End
+
+{_SPHERE_SOLVER_BLOCK}
+{_output_solver(output_name)}
+Boundary Condition 1
+  Target Boundaries({len(bids)}) = {bids_text}
+  Name = "outer"
+  AV {{e}} 1 = Real 0.0
+  AV {{e}} 2 = Real 0.0
+  AV {{e}} 3 = Real 0.0
+End
+"""
+    )

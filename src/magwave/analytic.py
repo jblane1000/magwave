@@ -40,6 +40,10 @@ __all__ = [
     "ellipk_m",
     "halbach_bore_ideal",
     "loop_B",
+    "sphere_magnet_A",
+    "sphere_magnet_B",
+    "sphere_magnet_effective_moment",
+    "sphere_magnet_energies",
     "thick_solenoid_Bz",
     "thin_solenoid_Bz",
 ]
@@ -430,3 +434,109 @@ def F_dipoles_general(m1, m2, r_vec) -> np.ndarray:
     m1_m2 = float(m1_arr @ m2_arr)
     pref = 3.0 * MU0 / (4.0 * np.pi * d**4)
     return pref * (m1_r * m2_arr + m2_r * m1_arr + (m1_m2 - 5.0 * m1_r * m2_r) * rhat)
+
+
+def _as_sphere_magnetisation_vector(Mp, caller: str) -> np.ndarray:
+    """Validate scalar (along ``+z``) or 3-vector permanent magnetisation ``Mp`` in A/m."""
+    arr = np.asarray(Mp, dtype=float)
+    if arr.ndim == 0:
+        if isinstance(Mp, bool):
+            raise ValueError(f"{caller}: Mp must be a finite number or 3-vector, got bool")
+        val = float(arr)
+        if not math.isfinite(val):
+            raise ValueError(f"{caller}: Mp must be finite, got {Mp!r}")
+        return np.array([0.0, 0.0, val], dtype=float)
+    if arr.shape != (3,) or not np.all(np.isfinite(arr)):
+        raise ValueError(f"{caller}: Mp must be a finite scalar (+z) or 3-vector")
+    return arr.astype(float, copy=False)
+
+
+def _validate_sphere_params(R: float, mu_r: float, caller: str) -> tuple[float, float]:
+    if (
+        isinstance(R, bool)
+        or not isinstance(R, int | float)
+        or not math.isfinite(float(R))
+        or float(R) <= 0.0
+    ):
+        raise ValueError(f"{caller}: radius R must be finite and > 0, got {R!r}")
+    if (
+        isinstance(mu_r, bool)
+        or not isinstance(mu_r, int | float)
+        or not math.isfinite(float(mu_r))
+        or float(mu_r) <= 0.0
+    ):
+        raise ValueError(f"{caller}: mu_r must be finite and > 0, got {mu_r!r}")
+    return float(R), float(mu_r)
+
+
+def sphere_magnet_effective_moment(R: float, Mp, mu_r: float = 1.0) -> np.ndarray:
+    """Effective exterior dipole moment of a uniformly magnetised sphere (arXiv:2611.15453 §4.4).
+
+    Inputs: sphere radius ``R`` [m], permanent magnetisation ``Mp`` [A/m] (scalar along ``+z``
+    or 3-vector), and relative permeability ``mu_r > 0``. Output: effective dipole moment
+    ``4 * pi * R**3 * Mp / (mu_r + 2)`` in A m^2.
+
+    Note: ``(4/3) * pi * R**3 * Mp`` is the ``mu_r = 1`` special case only; for general
+    ``mu_r``, the factor ``3 / (mu_r + 2)`` scales the physical volume moment.
+    """
+    r_val, mur_val = _validate_sphere_params(R, mu_r, "sphere_magnet_effective_moment")
+    m_p = _as_sphere_magnetisation_vector(Mp, "sphere_magnet_effective_moment")
+    return (4.0 * np.pi * (r_val**3) / (mur_val + 2.0)) * m_p
+
+
+def sphere_magnet_B(R: float, Mp, point, mu_r: float = 1.0) -> np.ndarray:
+    """Closed-form magnetic flux density ``B`` of a uniformly magnetised linear sphere.
+
+    Inputs: sphere radius ``R`` [m], permanent magnetisation ``Mp`` [A/m] (scalar along ``+z``
+    or 3-vector), field ``point`` [m] relative to the sphere centre, and relative permeability
+    ``mu_r > 0``. Output: ``B`` in tesla as a 3-vector (arXiv:2611.15453 eqs (23) & (30)).
+
+    The tangential component of ``B`` jumps across ``|r| = R`` so points on the surface are
+    rejected with ``ValueError``.
+    """
+    r_val, mur_val = _validate_sphere_params(R, mu_r, "sphere_magnet_B")
+    m_p = _as_sphere_magnetisation_vector(Mp, "sphere_magnet_B")
+    r = np.asarray(point, dtype=float)
+    if r.shape != (3,) or not np.all(np.isfinite(r)):
+        raise ValueError("sphere_magnet_B: point must be a finite 3-vector")
+    rabs = float(np.sqrt(r @ r))
+    if abs(rabs - r_val) <= 1e-15 * r_val:
+        raise ValueError("sphere_magnet_B: field is discontinuous on the sphere surface (|r| = R)")
+    if rabs < r_val:
+        return (2.0 * MU0 / (mur_val + 2.0)) * m_p
+    return dipole_B(sphere_magnet_effective_moment(r_val, m_p, mu_r=mur_val), r)
+
+
+def sphere_magnet_A(R: float, Mp, point, mu_r: float = 1.0) -> np.ndarray:
+    """Closed-form magnetic vector potential ``A`` of a uniformly magnetised linear sphere.
+
+    Inputs: sphere radius ``R`` [m], permanent magnetisation ``Mp`` [A/m] (scalar along ``+z``
+    or 3-vector), field ``point`` [m] relative to the sphere centre, and relative permeability
+    ``mu_r > 0``. Output: ``A`` in T m as a 3-vector (arXiv:2611.15453 eq (22)).
+    """
+    r_val, mur_val = _validate_sphere_params(R, mu_r, "sphere_magnet_A")
+    m_p = _as_sphere_magnetisation_vector(Mp, "sphere_magnet_A")
+    r = np.asarray(point, dtype=float)
+    if r.shape != (3,) or not np.all(np.isfinite(r)):
+        raise ValueError("sphere_magnet_A: point must be a finite 3-vector")
+    rabs = float(np.sqrt(r @ r))
+    cross = np.cross(m_p, r)
+    if rabs <= r_val:
+        return (MU0 / (mur_val + 2.0)) * cross
+    return (MU0 * (r_val**3) / ((mur_val + 2.0) * (rabs**3))) * cross
+
+
+def sphere_magnet_energies(R: float, Mp, mu_r: float = 1.0) -> tuple[float, float]:
+    """Closed-form magnetostatic energies ``(W_H, W_B)`` of a uniformly magnetised sphere.
+
+    Inputs: sphere radius ``R`` [m], permanent magnetisation ``Mp`` [A/m] (scalar along ``+z``
+    or 3-vector), and relative permeability ``mu_r > 0``. Output: ``(W_H, W_B)`` in joules
+    (arXiv:2611.15453 Table 2).
+    """
+    r_val, mur_val = _validate_sphere_params(R, mu_r, "sphere_magnet_energies")
+    m_p = _as_sphere_magnetisation_vector(Mp, "sphere_magnet_energies")
+    mp_sq = float(m_p @ m_p)
+    pref = math.pi * MU0 * (r_val**3) * mp_sq / (3.0 * (mur_val + 2.0))
+    w_h = 2.0 * pref
+    w_b = 4.0 * pref / mur_val
+    return float(w_h), float(w_b)

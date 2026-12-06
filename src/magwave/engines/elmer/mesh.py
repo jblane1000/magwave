@@ -593,6 +593,7 @@ def write_sphere_box_mesh(
     axis_probe_radii: Sequence[float] = (),
     center: tuple[float, float, float] = (0.0, 0.0, 0.0),
     body_ids: tuple[int, int] = (1, 2),
+    inner_box_half: float | None = None,
 ) -> dict[str, int]:
     """Write a conforming body-fitted cubed-sphere all-hex Elmer mesh inside a box."""
     if (
@@ -622,23 +623,46 @@ def write_sphere_box_mesh(
     if isinstance(outer_layers, bool) or not isinstance(outer_layers, int) or outer_layers < 1:
         raise ValueError(f"outer_layers must be an integer >= 1, got {outer_layers!r}")
 
+    if inner_box_half is not None:
+        if (
+            isinstance(inner_box_half, bool)
+            or not isinstance(inner_box_half, int | float)
+            or not math.isfinite(float(inner_box_half))
+            or float(inner_box_half) <= r_sphere
+            or float(inner_box_half) > l_box
+        ):
+            raise ValueError(
+                f"inner_box_half must satisfy sphere_radius < inner_box_half <= box_half, "
+                f"got {inner_box_half!r}"
+            )
+        ref_half = float(inner_box_half)
+    else:
+        ref_half = l_box
+
     req_f: list[float] = []
     for rho in axis_probe_radii:
         if (
             isinstance(rho, bool)
             or not isinstance(rho, int | float)
             or not math.isfinite(float(rho))
-            or not (r_sphere < float(rho) < l_box)
+            or not (r_sphere < float(rho) < ref_half)
         ):
             raise ValueError(
-                f"axis_probe_radii entries must satisfy sphere_radius < rho < box_half, got {rho!r}"
+                f"axis_probe_radii entries must satisfy sphere_radius < rho < {ref_half!r}, "
+                f"got {rho!r}"
             )
-        req_f.append((float(rho) - r_sphere) / (l_box - r_sphere))
+        req_f.append((float(rho) - r_sphere) / (ref_half - r_sphere))
 
-    q_ratio = 1.4
+    q_ratio = 1.35 if inner_box_half is not None else 1.4
     denom = q_ratio**outer_layers - 1.0
     base_f = [(q_ratio**m - 1.0) / denom for m in range(1, outer_layers + 1)]
     f_levels = _merge_sphere_outer_levels(base_f, req_f)
+
+    outer_scales: list[float] = []
+    if inner_box_half is not None and l_box > ref_half * (1.0 + 1e-12):
+        ratio = l_box / ref_half
+        n_ext = max(2, round(math.log(ratio) / math.log(1.4)))
+        outer_scales = [ratio ** (m / n_ext) for m in range(1, n_ext)] + [ratio]
 
     out = Path(directory)
     out.mkdir(parents=True, exist_ok=True)
@@ -647,7 +671,7 @@ def write_sphere_box_mesh(
     cx, cy, cz = (float(center[0]), float(center[1]), float(center[2]))
     a_half = r_sphere / math.sqrt(3.0)
     xs = [(-1.0 + 2.0 * idx / n_face) * a_half for idx in range(n_face + 1)]
-    box_scale = l_box / a_half
+    box_scale = ref_half / a_half
 
     node_map: dict[tuple[Any, ...], int] = {}
     local_coords: list[tuple[float, float, float]] = []
@@ -706,9 +730,9 @@ def write_sphere_box_mesh(
     def box_pt(ijk: tuple[int, int, int]) -> tuple[float, float, float]:
         def _coord(idx: int) -> float:
             if idx == 0:
-                return -l_box
+                return -ref_half
             if idx == n_face:
-                return l_box
+                return ref_half
             return xs[idx] * box_scale
 
         return (_coord(ijk[0]), _coord(ijk[1]), _coord(ijk[2]))
@@ -729,18 +753,22 @@ def write_sphere_box_mesh(
             )
         return get_node(("s1", ijk[0], ijk[1], ijk[2], m), pos)
 
-    n_outer = len(f_levels)
+    n_in = len(f_levels)
+    n_outer = n_in + len(outer_scales)
 
     def s2_node(ijk: tuple[int, int, int], m: int) -> int:
         if m == 0:
             return s1_node(ijk, shell_layers)
         qx, qy, qz = box_pt(ijk)
-        if m == n_outer:
-            pos = (qx, qy, qz)
-        else:
+        if m < n_in:
             sx, sy, sz = sphere_pt(ijk)
             f = f_levels[m - 1]
             pos = (sx + (qx - sx) * f, sy + (qy - sy) * f, sz + (qz - sz) * f)
+        elif m == n_in:
+            pos = (qx, qy, qz)
+        else:
+            sc = outer_scales[m - n_in - 1]
+            pos = (qx * sc, qy * sc, qz * sc)
         return get_node(("s2", ijk[0], ijk[1], ijk[2], m), pos)
 
     # Boundary id order matching write_box_mesh: 1 z-min, 2 z-max, 3 x-min, 4 x-max, 5 y-min, 6 y-max.

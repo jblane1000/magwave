@@ -235,6 +235,11 @@ def _adapt_magnet_dims(component: Magnet, target_kind: str) -> dict[str, float]:
         length = dims["length"]
         sx = sy = 2.0 * radius
         sz = length
+    elif component.kind == "sphere":
+        radius = dims["radius"]
+        inner = 0.5 * radius
+        length = 2.0 * radius
+        sx = sy = sz = 2.0 * radius
     else:
         radius = dims["outer_radius"]
         inner = dims["inner_radius"]
@@ -245,6 +250,8 @@ def _adapt_magnet_dims(component: Magnet, target_kind: str) -> dict[str, float]:
         return {"size_x": sx, "size_y": sy, "size_z": sz}
     if target_kind == "cylinder":
         return {"radius": radius, "length": length}
+    if target_kind == "sphere":
+        return {"radius": radius}
     return {"inner_radius": inner, "outer_radius": radius}
 
 
@@ -280,7 +287,8 @@ def convert_component_role(component: Any, target: str) -> Any:
             return replace(component, kind=kind, dims=_adapt_magnet_dims(component, kind))
         raise RoleAssignmentError(
             f"Model forbids changing magnet {label!r} to {target!r}: a Magnet carries "
-            "remanence Br and can only take magnet kinds (cuboid, cylinder, halbach_cylinder)."
+            "remanence Br and can only take magnet kinds "
+            "(cuboid, cylinder, halbach_cylinder, sphere)."
         )
 
     if isinstance(component, Coil):
@@ -323,6 +331,8 @@ def _component_mesh(pv: Any, component: Any) -> Any:
                 radius=dims["radius"],
                 height=dims["length"],
             )
+        if component.kind == "sphere":
+            return pv.Sphere(radius=dims["radius"], center=component.center)
         height = max(2.0 * dims["outer_radius"], 0.01)
         outer = pv.Cylinder(
             center=component.center,

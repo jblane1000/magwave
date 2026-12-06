@@ -499,6 +499,15 @@ class Fem2dEngine:
                             "error",
                         )
                     )
+                if component.mu_r is not None and component.mu_r != 1.0:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: {label} declares linear mu_r={component.mu_r:g}; "
+                            "use demag_curve or Tier 2 (elmer) for linear recoil sphere magnets",
+                            "error",
+                        )
+                    )
                 if component.demag_curve is not None:
                     try:
                         self._resolve_demag_curve(component.demag_curve, temp_c)

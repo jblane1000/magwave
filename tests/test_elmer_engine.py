@@ -89,9 +89,9 @@ def test_elmer_capabilities_honest_for_phase_a1() -> None:
     caps = engine.capabilities()
     assert caps.engine_id == "elmer"
     assert caps.rung == "Tier 2"
-    assert caps.source_types == frozenset({"coil", "uniform_field"})
+    assert caps.source_types == frozenset({"coil", "magnet", "uniform_field"})
     assert caps.coil_kinds == frozenset({"loop"})
-    assert caps.magnet_kinds == frozenset()
+    assert caps.magnet_kinds == frozenset({"sphere"})
     assert caps.quantities == frozenset({"B"})
     assert caps.force_methods == ()
     assert caps.materials == frozenset({"air", "linear_permeable", "nonlinear_permeable"})

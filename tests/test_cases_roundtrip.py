@@ -231,7 +231,7 @@ def test_looser_expected_tolerance_than_case_tolerance_is_rejected() -> None:
 def test_unknown_magnet_kind_is_rejected() -> None:
     document = _case_dict()
     document["components"] = [
-        {"type": "magnet", "kind": "sphere", "dims": {"radius": 0.01}, "br": [0, 0, 1.0]}
+        {"type": "magnet", "kind": "torus", "dims": {"radius": 0.01}, "br": [0, 0, 1.0]}
     ]
     with pytest.raises(CaseError, match="kind"):
         Case.from_dict(document)

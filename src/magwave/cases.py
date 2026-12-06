@@ -43,9 +43,10 @@ Boundary scaling (``units``) applies to:
     ``dipole.moment`` (A m^2).
 
     <component> — one of five, discriminated by "type":
-      magnet:        {"type": "magnet", "kind": "cuboid" | "cylinder" | "halbach_cylinder",
+      magnet:        {"type": "magnet", "kind": "cuboid" | "cylinder" | "halbach_cylinder" | "sphere",
                       "dims": {...units.length...}, "br": [bx, by, bz]  # units.field
-                      [, "center": [x, y, z], "demag_curve": null | "ref", "name": ""]}
+                      [, "center": [x, y, z], "demag_curve": null | "ref", "mu_r": <float>,
+                       "name": ""]}
       coil:          {"type": "coil", "kind": "loop" | "solenoid",
                       "dims": {...units.length...}, "current": <A>, "turns": <int>
                       [, "center": [x, y, z], "name": ""]}
@@ -60,6 +61,7 @@ Boundary scaling (``units``) applies to:
       cuboid           {"size_x", "size_y", "size_z"}
       cylinder         {"radius", "length"}
       halbach_cylinder {"inner_radius", "outer_radius"}
+      sphere           {"radius"}
       loop             {"radius"}
       solenoid         {"inner_radius", "outer_radius", "length"}
                        # inner == outer is a thin current sheet; inner < outer is a
@@ -101,6 +103,7 @@ MAGNET_DIMS: dict[str, tuple[str, ...]] = {
     "cuboid": ("size_x", "size_y", "size_z"),
     "cylinder": ("radius", "length"),
     "halbach_cylinder": ("inner_radius", "outer_radius"),
+    "sphere": ("radius",),
 }
 COIL_DIMS: dict[str, tuple[str, ...]] = {
     "loop": ("radius",),
@@ -363,10 +366,11 @@ class FrameSpec:
 class Magnet:
     """A permanent magnet.
 
-    ``kind`` selects the shape (``cuboid``, ``cylinder`` or ``halbach_cylinder``); ``dims``
-    are metres and must match that shape's key set. ``br`` is the remanence vector in
+    ``kind`` selects the shape (``cuboid``, ``cylinder``, ``halbach_cylinder``, or ``sphere``);
+    ``dims`` are metres and must match that shape's key set. ``br`` is the remanence vector in
     tesla — magnetisation is ``M = Br/mu0`` in A/m. ``demag_curve`` is an optional
-    reference to second-quadrant data (Tier 1), unused by the analytic path.
+    reference to second-quadrant data (Tier 1), unused by the analytic path. ``mu_r`` is an
+    optional positive linear relative recoil permeability (omitted from JSON when ``None``).
     """
 
     kind: str
@@ -375,6 +379,7 @@ class Magnet:
     center: tuple[float, float, float] = (0.0, 0.0, 0.0)
     demag_curve: str | None = None
     name: str = ""
+    mu_r: float | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in MAGNET_DIMS:
@@ -388,19 +393,25 @@ class Magnet:
         if self.demag_curve is not None:
             object.__setattr__(self, "demag_curve", _text(self.demag_curve, "magnet.demag_curve"))
         object.__setattr__(self, "name", _name(self.name, "magnet.name"))
+        if self.mu_r is not None:
+            mu_r_val = _number(self.mu_r, "magnet.mu_r")
+            if mu_r_val <= 0.0:
+                _fail("magnet.mu_r", "must be positive (> 0)")
+            object.__setattr__(self, "mu_r", mu_r_val)
 
     def to_dict(self, *, length_exp10: int = 0, field_exp10: int = 0) -> dict[str, Any]:
-        return _sorted(
-            {
-                "type": "magnet",
-                "name": self.name,
-                "kind": self.kind,
-                "dims": _scale_dims(self.dims, length_exp10),
-                "br": list(_scale_triple(self.br, field_exp10)),
-                "center": list(_scale_triple(self.center, length_exp10)),
-                "demag_curve": self.demag_curve,
-            }
-        )
+        payload: dict[str, Any] = {
+            "type": "magnet",
+            "name": self.name,
+            "kind": self.kind,
+            "dims": _scale_dims(self.dims, length_exp10),
+            "br": list(_scale_triple(self.br, field_exp10)),
+            "center": list(_scale_triple(self.center, length_exp10)),
+            "demag_curve": self.demag_curve,
+        }
+        if self.mu_r is not None:
+            payload["mu_r"] = self.mu_r
+        return _sorted(payload)
 
     @classmethod
     def from_dict(
@@ -417,7 +428,7 @@ class Magnet:
             doc,
             where,
             ("type", "kind", "dims", "br"),
-            ("center", "demag_curve", "name"),
+            ("center", "demag_curve", "mu_r", "name"),
         )
         if doc["type"] != "magnet":
             _fail(where, f"expected type 'magnet', got {doc['type']!r}")
@@ -434,6 +445,7 @@ class Magnet:
             center=_scale_triple(center, length_exp10),
             demag_curve=doc.get("demag_curve"),
             name=doc.get("name", ""),
+            mu_r=doc.get("mu_r"),
         )
 
 

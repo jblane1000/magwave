@@ -148,6 +148,15 @@ class MagpylibEngine:
                             "error",
                         )
                     )
+                if component.mu_r is not None and component.mu_r != 1.0:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_PERMEABLE,
+                            f"{case.name}: {label} declares mu_r={component.mu_r:g}; Tier 0 "
+                            "(magpylib) assumes unit recoil permeability (mu_r = 1)",
+                            "error",
+                        )
+                    )
                 if component.demag_curve is not None:
                     problems.append(
                         Problem(
