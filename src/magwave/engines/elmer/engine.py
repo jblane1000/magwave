@@ -7,7 +7,7 @@ import os
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ import numpy as np
 
 from ...cad.manifest import DEFECT_BLOCKING_KINDS
 from ...cad.roles import describe_defect
-from ...cases import Case, Coil, Magnet, Permeable, SurfaceAverage, UniformField
+from ...cases import AssemblyRegion, Case, Coil, Magnet, Permeable, SurfaceAverage, UniformField
 from ...materials import load_library
 from ...materials.nonlinear import validate_bh_table
 from ...units import MU0
@@ -74,6 +74,14 @@ E_PROBE_OFF_MESH = "E_PROBE_OFF_MESH"
 E_ELMER_UNAVAILABLE = "E_ELMER_UNAVAILABLE"
 E_ELMER_FAILED = "E_ELMER_FAILED"
 E_NOT_CONVERGED = "E_NOT_CONVERGED"
+E_MESH_UNDER_RESOLVED = "E_MESH_UNDER_RESOLVED"
+
+ASSEMBLY_DOCKER_FLAGS: tuple[str, ...] = (
+    "--env",
+    "OMP_NUM_THREADS=1",
+    "--ulimit",
+    "stack=-1",
+)
 
 _RADIAL_FACTORS: tuple[float, ...] = (
     0.42,
@@ -165,16 +173,23 @@ def _refine_near_levels(
 _AXIS_INDEX: dict[str, int] = {"x": 0, "y": 1, "z": 2}
 
 
-def _surface_average_grid(
+def _surface_average_points(
     avg: SurfaceAverage,
+    n0: int,
+    n1: int,
 ) -> tuple[list[float], list[float], list[tuple[float, float, float]]]:
-    """Return ``(u_vals, v_vals, points_3d)`` for ``avg`` in ascending remaining-axis order."""
+    """Cell-centre sample grid for ``avg`` at ``n0 x n1`` points.
+
+    Samples sit at the centres of ``n0`` (resp. ``n1``) equal sub-intervals of the
+    declared extent, never on the extent boundary where the steel/air face makes
+    tangential B discontinuous. Sampling on the boundary blends steel and air nodal
+    values and is what made round one's mean depend on the sample density.
+    """
     ax_idx = _AXIS_INDEX[avg.axis]
     rem_axes = [idx for idx in (0, 1, 2) if idx != ax_idx]
     (u0, u1), (v0, v1) = avg.extent
-    n0, n1 = avg.samples
-    u_vals = [u0 + (u1 - u0) * i / (n0 - 1) for i in range(n0)]
-    v_vals = [v0 + (v1 - v0) * j / (n1 - 1) for j in range(n1)]
+    u_vals = [u0 + (u1 - u0) * (i + 0.5) / n0 for i in range(n0)]
+    v_vals = [v0 + (v1 - v0) * (j + 0.5) / n1 for j in range(n1)]
     points_3d: list[tuple[float, float, float]] = []
     at_val = float(avg.at)
     for u in u_vals:
@@ -185,6 +200,14 @@ def _surface_average_grid(
             coords[rem_axes[1]] = v
             points_3d.append((coords[0], coords[1], coords[2]))
     return u_vals, v_vals, points_3d
+
+
+def _surface_average_grid(
+    avg: SurfaceAverage,
+) -> tuple[list[float], list[float], list[tuple[float, float, float]]]:
+    """Return ``(u_vals, v_vals, points_3d)`` for ``avg`` at its declared density."""
+    n0, n1 = avg.samples
+    return _surface_average_points(avg, n0, n1)
 
 
 def _vectorized_node_indices(
@@ -223,6 +246,84 @@ def _vectorized_node_indices(
     return indices
 
 
+def _trilinear_sample(
+    axis_lines: Mapping[str, Sequence[float]] | Sequence[Sequence[float]],
+    b_nodal: np.ndarray,
+    point: Sequence[float],
+) -> np.ndarray:
+    """Trilinearly interpolate a nodal 3-vector field on a tensor-product grid."""
+    if isinstance(axis_lines, Mapping):
+        gx = np.asarray(axis_lines["x"], dtype=np.float64)
+        gy = np.asarray(axis_lines["y"], dtype=np.float64)
+        gz = np.asarray(axis_lines["z"], dtype=np.float64)
+    else:
+        gx = np.asarray(axis_lines[0], dtype=np.float64)
+        gy = np.asarray(axis_lines[1], dtype=np.float64)
+        gz = np.asarray(axis_lines[2], dtype=np.float64)
+
+    nx1, ny1, nz1 = gx.size, gy.size, gz.size
+    if nx1 < 2 or ny1 < 2 or nz1 < 2:
+        raise ValueError("each axis in axis_lines must contain at least 2 grid lines")
+
+    field = np.asarray(b_nodal, dtype=np.float64).reshape((nx1, ny1, nz1, 3))
+    px, py, pz = float(point[0]), float(point[1]), float(point[2])
+
+    def _bracket(coords: np.ndarray, val: float) -> tuple[int, float]:
+        idx = int(np.searchsorted(coords, val, side="right")) - 1
+        idx = max(0, min(idx, coords.size - 2))
+        span = float(coords[idx + 1] - coords[idx])
+        frac = (val - float(coords[idx])) / span if span > 0.0 else 0.0
+        return idx, max(0.0, min(1.0, frac))
+
+    ix, tx = _bracket(gx, px)
+    iy, ty = _bracket(gy, py)
+    iz, tz = _bracket(gz, pz)
+
+    c000 = field[ix, iy, iz]
+    c100 = field[ix + 1, iy, iz]
+    c010 = field[ix, iy + 1, iz]
+    c110 = field[ix + 1, iy + 1, iz]
+    c001 = field[ix, iy, iz + 1]
+    c101 = field[ix + 1, iy, iz + 1]
+    c011 = field[ix, iy + 1, iz + 1]
+    c111 = field[ix + 1, iy + 1, iz + 1]
+
+    c00 = c000 * (1.0 - tx) + c100 * tx
+    c10 = c010 * (1.0 - tx) + c110 * tx
+    c01 = c001 * (1.0 - tx) + c101 * tx
+    c11 = c011 * (1.0 - tx) + c111 * tx
+
+    c0 = c00 * (1.0 - ty) + c10 * ty
+    c1 = c01 * (1.0 - ty) + c11 * ty
+
+    return np.asarray(c0 * (1.0 - tz) + c1 * tz, dtype=np.float64)
+
+
+def _assembly_resolution_counts(
+    regions: Sequence[AssemblyRegion],
+    mesh_info: Mapping[str, Any],
+) -> tuple[int | None, int | None]:
+    pole = next((reg for reg in regions if reg.name == "pole"), None)
+    if pole is None:
+        return None, None
+    pole_thickness_cells = int(mesh_info["region_cells"]["pole"][1])
+    pole_max_x = max(float(box[1]) for box in pole.boxes)
+    coil_min_xs = [
+        float(box[0])
+        for reg in regions
+        if reg.role == "coil"
+        for box in reg.boxes
+        if float(box[0]) > pole_max_x - 1e-12
+    ]
+    if not coil_min_xs:
+        return pole_thickness_cells, None
+    nearest_coil_min_x = min(coil_min_xs)
+    gx = mesh_info["axis_lines"]["x"]
+    x_mids = [0.5 * (gx[i] + gx[i + 1]) for i in range(len(gx) - 1)]
+    gap_cells = sum(1 for xm in x_mids if pole_max_x <= xm <= nearest_coil_min_x)
+    return pole_thickness_cells, gap_cells
+
+
 class ElmerEngine:
     """Tier 2 3D magnetostatics solver driving Elmer WhitneyAVSolver via Docker.
 
@@ -252,6 +353,7 @@ class ElmerEngine:
         solve_timeout_s: int = 900,
         assembly_linear_tolerance: float = 1e-3,
         assembly_linear_max_iterations: int = 4000,
+        nonlinear_tolerance: float = DEFAULT_NONLINEAR_TOL,
     ) -> None:
         """Configure the Tier 2 Elmer engine.
 
@@ -350,6 +452,15 @@ class ElmerEngine:
             or solve_timeout_s < 1
         ):
             raise ValueError(f"solve_timeout_s must be an integer >= 1, got {solve_timeout_s!r}")
+        if (
+            isinstance(nonlinear_tolerance, bool)
+            or not isinstance(nonlinear_tolerance, int | float)
+            or not math.isfinite(float(nonlinear_tolerance))
+            or float(nonlinear_tolerance) <= 0.0
+        ):
+            raise ValueError(
+                f"nonlinear_tolerance must be positive and finite, got {nonlinear_tolerance!r}"
+            )
 
         self._image = image.strip()
         self._allow_pull = bool(allow_pull)
@@ -361,6 +472,7 @@ class ElmerEngine:
         self._material_model = material_model
         self._max_iterations = int(max_iterations)
         self._tol = float(tol)
+        self._nonlinear_tolerance = float(nonlinear_tolerance)
         self._relaxation_factor = float(relaxation_factor)
         self._newton_after_iterations = int(newton_after_iterations)
         self._box_half_extent = None if box_half_extent is None else float(box_half_extent)
@@ -392,6 +504,11 @@ class ElmerEngine:
     def tol(self) -> float:
         """Relative change convergence tolerance for nonlinear solves."""
         return self._tol
+
+    @property
+    def nonlinear_tolerance(self) -> float:
+        """Relative change convergence tolerance for nonlinear assembly solves."""
+        return self._nonlinear_tolerance
 
     @property
     def relaxation_factor(self) -> float:
@@ -1153,13 +1270,6 @@ class ElmerEngine:
             [float(p.point[1]) for p in case.probes],
             [float(p.point[2]) for p in case.probes],
         ]
-        for avg in case.averages:
-            ax_idx = _AXIS_INDEX[avg.axis]
-            rem_axes = [idx for idx in (0, 1, 2) if idx != ax_idx]
-            u_vals, v_vals, _ = _surface_average_grid(avg)
-            req_coords[ax_idx].append(float(avg.at))
-            req_coords[rem_axes[0]].extend(u_vals)
-            req_coords[rem_axes[1]].extend(v_vals)
 
         mesh_info = write_assembly_mesh(
             mesh_dir,
@@ -1168,6 +1278,30 @@ class ElmerEngine:
             element_size=float(elem_size),
             required_coords=(req_coords[0], req_coords[1], req_coords[2]),
         )
+
+        pole_thickness_cells, gap_cells = _assembly_resolution_counts(assembly.regions, mesh_info)
+        mesh_info["pole_thickness_cells"] = pole_thickness_cells
+        mesh_info["gap_cells"] = gap_cells
+        res_problems: list[Problem] = []
+        if pole_thickness_cells is not None and pole_thickness_cells < 3:
+            res_problems.append(
+                Problem(
+                    E_MESH_UNDER_RESOLVED,
+                    f"{case.name}: pole thickness spans {pole_thickness_cells} cells on y "
+                    "(requires >= 3)",
+                    "error",
+                )
+            )
+        if gap_cells is not None and gap_cells < 2:
+            res_problems.append(
+                Problem(
+                    E_MESH_UNDER_RESOLVED,
+                    f"{case.name}: pole-to-coil gap spans {gap_cells} cells on x (requires >= 2)",
+                    "error",
+                )
+            )
+        if res_problems:
+            raise EngineError(ENGINE_ID, res_problems)
 
         sif_regions: list[tuple[int, str, str, tuple[float, float, float] | None]] = [
             (1, "Air", "air", None)
@@ -1197,7 +1331,7 @@ class ElmerEngine:
             material_model=self._material_model,
             linear_mu_r=linear_mu_r,
             max_iterations=self._max_iterations,
-            nonlinear_tol=self._tol,
+            nonlinear_tol=self._nonlinear_tolerance,
             newton_after_iterations=self._newton_after_iterations,
             relaxation_factor=self._relaxation_factor,
             abort_not_converged=True,
@@ -1207,6 +1341,8 @@ class ElmerEngine:
             linear_method="bicgstab2",
             linear_tolerance=self._assembly_linear_tolerance,
             linear_max_iterations=self._assembly_linear_max_iterations,
+            linear_solver_type="direct",
+            linear_direct_method="mumps",
         )
         return mesh_info, sif_text, "assembly"
 
@@ -1284,22 +1420,24 @@ class ElmerEngine:
                 "echo SOLVED"
             )
             timeout_s = self._solve_timeout_s if case.assembly is not None else 900
+            docker_cmd = [
+                "docker",
+                "run",
+                "--rm",
+                "-v",
+                f"{workdir}:/w",
+                "-w",
+                "/w",
+                *(ASSEMBLY_DOCKER_FLAGS if case.assembly is not None else ()),
+                self._image,
+                "bash",
+                "-lc",
+                script,
+            ]
             t0 = time.perf_counter()
             try:
                 proc = subprocess.run(
-                    [
-                        "docker",
-                        "run",
-                        "--rm",
-                        "-v",
-                        f"{workdir}:/w",
-                        "-w",
-                        "/w",
-                        self._image,
-                        "bash",
-                        "-lc",
-                        script,
-                    ],
+                    docker_cmd,
                     capture_output=True,
                     text=True,
                     timeout=timeout_s,
@@ -1339,10 +1477,11 @@ class ElmerEngine:
                 is_nonlinear = bool(has_steel and self._material_model == "nonlinear")
             else:
                 is_nonlinear = bool(permeables and self._material_model == "nonlinear")
+            effective_nl_tol = self._nonlinear_tolerance if case.assembly is not None else self._tol
             if is_nonlinear:
                 nl_converged, nl_iters, nl_final_res, nl_history = nonlinear_convergence_from_log(
                     log_text,
-                    tol=self._tol,
+                    tol=effective_nl_tol,
                     max_iterations=self._max_iterations,
                 )
                 if not nl_converged:
@@ -1353,7 +1492,7 @@ class ElmerEngine:
                                 E_NOT_CONVERGED,
                                 f"{case.name}: Elmer nonlinear solver did not converge "
                                 f"(converged: NO, iterations={nl_iters}, cap={self._max_iterations}, "
-                                f"final_relative_residual={nl_final_res:.6e}, tol={self._tol:.6e}); "
+                                f"final_relative_residual={nl_final_res:.6e}, tol={effective_nl_tol:.6e}); "
                                 "no result produced",
                                 "error",
                             )
@@ -1435,14 +1574,10 @@ class ElmerEngine:
         average_reports: list[dict[str, Any]] = []
         for avg in case.averages:
             _, _, avg_pts = _surface_average_grid(avg)
-            try:
-                avg_indices = _vectorized_node_indices(points, avg_pts)
-            except RuntimeError as exc:
-                raise EngineError(
-                    ENGINE_ID,
-                    [Problem(E_PROBE_OFF_MESH, str(exc), "error")],
-                ) from exc
-            b_vecs = b_nodal[avg_indices]
+            b_vecs = np.array(
+                [_trilinear_sample(mesh_info["axis_lines"], b_nodal, pt) for pt in avg_pts],
+                dtype=np.float64,
+            )
             if avg.component == "x":
                 vals = b_vecs[:, 0]
             elif avg.component == "y":
@@ -1453,24 +1588,35 @@ class ElmerEngine:
                 vals = np.linalg.norm(b_vecs, axis=1)
             value = float(np.mean(vals))
             n0, n1 = avg.samples
-            if (n0 - 1) % 2 == 0 and (n1 - 1) % 2 == 0:
-                vals_2d = vals.reshape((n0, n1))
-                half_vals = vals_2d[::2, ::2]
-                value_half: float | None = float(np.mean(half_vals))
-                samples_half: list[int] | None = [int(half_vals.shape[0]), int(half_vals.shape[1])]
-                rel_delta: float | None = abs(value - value_half) / max(abs(value), 1e-30)
+            # Convergence is measured against a *refined* density (2n-1) sampled at cell
+            # centres, not a nested coarsening: a coarser grid is a worse quadrature, not a
+            # convergence check. Round one compared against a coarser grid and read 30 %.
+            ref_n0, ref_n1 = 2 * n0 - 1, 2 * n1 - 1
+            _, _, ref_pts = _surface_average_points(avg, ref_n0, ref_n1)
+            ref_vecs = np.array(
+                [_trilinear_sample(mesh_info["axis_lines"], b_nodal, pt) for pt in ref_pts],
+                dtype=np.float64,
+            )
+            if avg.component == "x":
+                ref_vals = ref_vecs[:, 0]
+            elif avg.component == "y":
+                ref_vals = ref_vecs[:, 1]
+            elif avg.component == "z":
+                ref_vals = ref_vecs[:, 2]
             else:
-                value_half = None
-                samples_half = None
-                rel_delta = None
+                ref_vals = np.linalg.norm(ref_vecs, axis=1)
+            value_refined = float(np.mean(ref_vals))
+            rel_delta: float | None = abs(value - value_refined) / max(abs(value_refined), 1e-30)
             average_reports.append(
                 {
                     "name": avg.name,
                     "value": value,
                     "unit": "T",
-                    "value_half": value_half,
+                    "value_refined": value_refined,
+                    "samples_refined": [ref_n0, ref_n1],
+                    "value_half": value_refined,
                     "samples": [n0, n1],
-                    "samples_half": samples_half,
+                    "samples_half": [ref_n0, ref_n1],
                     "rel_delta": rel_delta,
                     "nodes": int(n0 * n1),
                 }
@@ -1505,7 +1651,9 @@ class ElmerEngine:
                 material_model=material_desc,
             )
             method = (
-                "Elmer 3D WhitneyAVSolver + Lagrange gauge + Piola transform "
+                "Elmer 3D WhitneyAVSolver + tree gauge (nonlinear Newton-Raphson, direct MUMPS)"
+                if case.assembly is not None
+                else "Elmer 3D WhitneyAVSolver + Lagrange gauge + Piola transform "
                 "(nonlinear Newton-Raphson, bicgstab2)"
             )
         else:
@@ -1520,7 +1668,11 @@ class ElmerEngine:
                 relaxation="none",
                 material_model="linear",
             )
-            method = "Elmer 3D WhitneyAVSolver + Lagrange gauge (iterative bicgstab2)"
+            method = (
+                "Elmer 3D WhitneyAVSolver + tree gauge (direct MUMPS)"
+                if case.assembly is not None
+                else "Elmer 3D WhitneyAVSolver + Lagrange gauge (iterative bicgstab2)"
+            )
         result = Result(
             engine_id=ENGINE_ID,
             engine_version=self._version,
@@ -1549,12 +1701,16 @@ class ElmerEngine:
             report["averages"] = average_reports
             report["region_elements"] = mesh_info["region_elements"]
             report["region_volumes"] = mesh_info["region_volumes"]
+            report["region_cells"] = mesh_info["region_cells"]
+            report["pole_thickness_cells"] = mesh_info["pole_thickness_cells"]
+            report["gap_cells"] = mesh_info["gap_cells"]
             report["air_elements"] = mesh_info["air_elements"]
             report["cell_size_max"] = mesh_info["cell_size_max"]
-            report["linear_preconditioning"] = "none"
-            report["linear_method"] = "bicgstab2"
-            report["linear_tolerance"] = self._assembly_linear_tolerance
-            report["linear_max_iterations"] = self._assembly_linear_max_iterations
+            report["solver"] = "tree gauge + direct MUMPS"
+            report["docker_flags"] = list(ASSEMBLY_DOCKER_FLAGS)
+            report["nonlinear_tolerance"] = self._nonlinear_tolerance
+            report["linear_solver_type"] = "direct"
+            report["linear_direct_method"] = "mumps"
             report["gauge"] = "tree"
             report["use_piola"] = False
             report["element_size"] = float(

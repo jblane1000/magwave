@@ -909,9 +909,9 @@ def _dedupe_sorted_coords(coords: Sequence[float], tol: float = 1e-12) -> list[f
 def _build_assembly_axis_lines(
     lo: float,
     hi: float,
-    box_faces: Sequence[float],
+    box_intervals: Sequence[tuple[float, float, float]],
     required: Sequence[float],
-    element_size: float,
+    default_size: float,
     *,
     ratio: float = 2.0,
     far_start_factor: float = 3.0,
@@ -919,31 +919,52 @@ def _build_assembly_axis_lines(
     max_steps: int = 60,
     tol: float = 1e-12,
 ) -> list[float]:
-    """Build one sorted tensor-grid axis line list with near refinement and geometric far growth.
+    """Build one graded tensor-grid axis line list with per-box sizing and geometric far growth.
 
-    The near-window cell is ``element_size``. Outside the window the first far cell is
-    ``far_start_factor * element_size`` and each subsequent cell grows by ``ratio`` up to
-    ``far_cap`` metres, because a far-air cell carries only a decaying field and a 1.3x
-    growth from a millimetre cell would put tens of useless layers between the device and
-    the outer wall (measured: 285k elements in a 1.5 m box at 5 mm).
+    Every box face on this axis partitions the device window into intervals ``[p, q]``.
+    Each interval uses the box's axis size when ``[p, q]`` matches a single box of one
+    region, the minimum axis size of regions with a face at ``p`` or ``q`` otherwise, or
+    ``default_size`` as fallback. Outside the device window, cells grow geometrically from
+    the adjacent near-cell size using ``far_start_factor``, ``ratio`` and ``far_cap``.
     """
-    near_lo = min(box_faces)
-    near_hi = max(box_faces)
-
-    req_inside_outer = [float(c) for c in required if lo + tol < float(c) < hi - tol]
-    near_req = _dedupe_sorted_coords(
-        list(box_faces) + [c for c in req_inside_outer if near_lo - tol <= c <= near_hi + tol],
+    faces = _dedupe_sorted_coords(
+        [val for b0, b1, _ in box_intervals for val in (b0, b1)],
         tol=tol,
     )
-    if len(near_req) < 2:
+    if len(faces) < 2:
         raise RuntimeError("assembly axis near window requires at least two distinct coordinates")
+    near_lo = faces[0]
+    near_hi = faces[-1]
 
-    inside: list[float] = [near_req[0]]
-    for a, b in zip(near_req, near_req[1:], strict=False):
-        gap = b - a
-        n_sub = max(1, math.ceil(gap / element_size))
-        for k in range(1, n_sub + 1):
-            inside.append(a + gap * k / n_sub)
+    subdiv_pts: list[float] = []
+    for p, q in zip(faces, faces[1:], strict=False):
+        exact_sizes = [
+            sz for b0, b1, sz in box_intervals if abs(b0 - p) <= tol and abs(b1 - q) <= tol
+        ]
+        if exact_sizes:
+            target = min(exact_sizes)
+        else:
+            touching_sizes = [
+                sz
+                for b0, b1, sz in box_intervals
+                if (
+                    abs(b0 - p) <= tol
+                    or abs(b1 - p) <= tol
+                    or abs(b0 - q) <= tol
+                    or abs(b1 - q) <= tol
+                )
+            ]
+            target = min(touching_sizes) if touching_sizes else float(default_size)
+        gap = q - p
+        n_sub = max(1, math.ceil(gap / target - 1e-12))
+        for k in range(1, n_sub):
+            subdiv_pts.append(p + gap * k / n_sub)
+
+    req_inside_outer = [float(c) for c in required if lo + tol < float(c) < hi - tol]
+    near_req = [c for c in req_inside_outer if near_lo - tol <= c <= near_hi + tol]
+    pinned = _dedupe_sorted_coords(list(faces) + near_req, tol=tol)
+    kept_subdiv = [pt for pt in subdiv_pts if all(abs(pt - pin) > tol for pin in pinned)]
+    inside = _dedupe_sorted_coords(pinned + kept_subdiv, tol=tol)
 
     dx0_left = inside[1] - inside[0]
     left_lines: list[float] = []
@@ -985,6 +1006,16 @@ def _build_assembly_axis_lines(
     return lines
 
 
+def _region_axis_sizes(region: AssemblyRegion, default_size: float) -> tuple[float, float, float]:
+    es = region.element_size
+    if es is None:
+        return (default_size, default_size, default_size)
+    if isinstance(es, int | float):
+        val = float(es)
+        return (val, val, val)
+    return (float(es[0]), float(es[1]), float(es[2]))
+
+
 def write_assembly_mesh(
     directory: Path | str,
     *,
@@ -1015,21 +1046,22 @@ def write_assembly_mesh(
     out = Path(directory)
     out.mkdir(parents=True, exist_ok=True)
 
-    box_faces: list[list[float]] = [[], [], []]
+    axis_intervals: list[list[tuple[float, float, float]]] = [[], [], []]
     for region in regions:
+        sx, sy, sz = _region_axis_sizes(region, h)
         for box in region.boxes:
-            box_faces[0].extend((float(box[0]), float(box[1])))
-            box_faces[1].extend((float(box[2]), float(box[3])))
-            box_faces[2].extend((float(box[4]), float(box[5])))
+            axis_intervals[0].append((float(box[0]), float(box[1]), sx))
+            axis_intervals[1].append((float(box[2]), float(box[3]), sy))
+            axis_intervals[2].append((float(box[4]), float(box[5]), sz))
 
     gx = _build_assembly_axis_lines(
-        float(outer_box[0][0]), float(outer_box[0][1]), box_faces[0], required_coords[0], h
+        float(outer_box[0][0]), float(outer_box[0][1]), axis_intervals[0], required_coords[0], h
     )
     gy = _build_assembly_axis_lines(
-        float(outer_box[1][0]), float(outer_box[1][1]), box_faces[1], required_coords[1], h
+        float(outer_box[1][0]), float(outer_box[1][1]), axis_intervals[1], required_coords[1], h
     )
     gz = _build_assembly_axis_lines(
-        float(outer_box[2][0]), float(outer_box[2][1]), box_faces[2], required_coords[2], h
+        float(outer_box[2][0]), float(outer_box[2][1]), axis_intervals[2], required_coords[2], h
     )
 
     nx = len(gx) - 1
@@ -1044,6 +1076,17 @@ def write_assembly_mesh(
     x_mid = [0.5 * (gx[i] + gx[i + 1]) for i in range(nx)]
     y_mid = [0.5 * (gy[j] + gy[j + 1]) for j in range(ny)]
     z_mid = [0.5 * (gz[k] + gz[k + 1]) for k in range(nz)]
+
+    region_cells: dict[str, list[int]] = {}
+    for region in regions:
+        x_span = (min(float(b[0]) for b in region.boxes), max(float(b[1]) for b in region.boxes))
+        y_span = (min(float(b[2]) for b in region.boxes), max(float(b[3]) for b in region.boxes))
+        z_span = (min(float(b[4]) for b in region.boxes), max(float(b[5]) for b in region.boxes))
+        region_cells[region.name] = [
+            sum(1 for xm in x_mid if x_span[0] <= xm <= x_span[1]),
+            sum(1 for ym in y_mid if y_span[0] <= ym <= y_span[1]),
+            sum(1 for zm in z_mid if z_span[0] <= zm <= z_span[1]),
+        ]
 
     # Classify cells by centre point: air = 1, declared regions = 2, 3, ...
     # Iterating regions in reverse ensures the first declared region wins if any overlap existed.
@@ -1219,6 +1262,8 @@ def write_assembly_mesh(
         "boundary": len(boundary),
         "region_elements": region_elements,
         "region_volumes": region_volumes,
+        "region_cells": region_cells,
+        "axis_lines": {"x": list(gx), "y": list(gy), "z": list(gz)},
         "air_elements": air_elements,
         "cell_size_max": cell_size_max,
     }

@@ -27,6 +27,11 @@
             0.125
           ]
         ],
+        "element_size": [
+          0.003,
+          0.0025,
+          0.006
+        ],
         "material": "steel-team20",
         "name": "pole",
         "role": "steel"
@@ -66,6 +71,11 @@
             0.125
           ]
         ],
+        "element_size": [
+          0.005,
+          0.005,
+          0.005
+        ],
         "material": "steel-team20",
         "name": "yoke",
         "role": "steel"
@@ -86,6 +96,11 @@
           0.0,
           0.0
         ],
+        "element_size": [
+          0.004,
+          0.004,
+          0.004
+        ],
         "name": "coil_py",
         "role": "coil"
       },
@@ -104,6 +119,11 @@
           -1725327.812284334,
           0.0,
           0.0
+        ],
+        "element_size": [
+          0.004,
+          0.004,
+          0.004
         ],
         "name": "coil_my",
         "role": "coil"
@@ -124,6 +144,11 @@
           -1725327.812284334,
           0.0
         ],
+        "element_size": [
+          0.004,
+          0.004,
+          0.004
+        ],
         "name": "coil_px",
         "role": "coil"
       },
@@ -142,6 +167,11 @@
           0.0,
           1725327.812284334,
           0.0
+        ],
+        "element_size": [
+          0.004,
+          0.004,
+          0.004
         ],
         "name": "coil_mx",
         "role": "coil"

@@ -612,6 +612,8 @@ def assembly_sif(
     linear_method: str = "bicgstab2",
     linear_tolerance: float = 1.0e-6,
     linear_max_iterations: int = 8000,
+    linear_solver_type: str = "iterative",
+    linear_direct_method: str = "mumps",
 ) -> str:
     """Build a 3D Elmer SIF deck for a multi-body axis-aligned assembly.
 
@@ -692,6 +694,15 @@ def assembly_sif(
             "the tree gauge cannot be combined with the Piola transform "
             "(Elmer refuses the pair); set use_piola=False"
         )
+    if linear_solver_type not in ("iterative", "direct"):
+        raise ValueError(
+            f"linear_solver_type must be 'iterative' or 'direct', got {linear_solver_type!r}"
+        )
+    if not isinstance(linear_direct_method, str) or not linear_direct_method.strip():
+        raise ValueError(
+            f"linear_direct_method must be a non-empty string, got {linear_direct_method!r}"
+        )
+    direct_method = linear_direct_method.strip()
     piola_str = "True" if use_piola else "False"
     tree_str = "True" if gauge == "tree" else "False"
     lagrange_str = "True" if gauge == "lagrange" else "False"
@@ -792,6 +803,19 @@ End
 """
     else:
         nonlinear_keys = ""
+    if linear_solver_type == "direct":
+        linear_solver_keys = (
+            f"  Linear System Solver = direct\n  Linear System Direct Method = {direct_method}\n"
+        )
+    else:
+        linear_solver_keys = (
+            "  Linear System Solver = iterative\n"
+            f"  Linear System Iterative Method = {linear_method}\n"
+            f"  Linear System Preconditioning = {precond}\n"
+            f"  Linear System Max Iterations = {int(linear_max_iterations)}\n"
+            f"  Linear System Convergence Tolerance = {float(linear_tolerance):.17g}\n"
+            "  Linear System Residual Output = 50\n"
+        )
     solver_block = f"""Solver 1
   Exec Solver = Always
   Equation = "mgdyn"
@@ -803,13 +827,7 @@ End
   Lagrange Gauge Penalization Coefficient = Real 1.0
   Use Tree Gauge = Logical {tree_str}
   Linear System Symmetric = Logical {symmetric_str}
-  Linear System Solver = iterative
-  Linear System Iterative Method = {linear_method}
-  Linear System Preconditioning = {precond}
-  Linear System Max Iterations = {int(linear_max_iterations)}
-  Linear System Convergence Tolerance = {float(linear_tolerance):.17g}
-  Linear System Residual Output = 50
-{nonlinear_keys}  Steady State Convergence Tolerance = 1e-11
+{linear_solver_keys}{nonlinear_keys}  Steady State Convergence Tolerance = 1e-11
 End
 
 Solver 2

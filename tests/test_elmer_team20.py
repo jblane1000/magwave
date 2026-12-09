@@ -6,10 +6,13 @@ import math
 import os
 import re
 import shutil
+import struct
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from magwave.cases import (
@@ -30,8 +33,12 @@ from magwave.engines.elmer import (
 )
 from magwave.engines.elmer.deck import assembly_sif
 from magwave.engines.elmer.engine import (
+    ASSEMBLY_DOCKER_FLAGS,
+    E_MESH_UNDER_RESOLVED,
     E_NOT_CONVERGED,
-    _surface_average_grid,
+    _assembly_resolution_counts,
+    _trilinear_sample,
+    _vectorized_node_indices,
 )
 from magwave.engines.elmer.mesh import _hex_volume, write_assembly_mesh
 from magwave.engines.elmer.runtime import nonlinear_convergence_from_log
@@ -70,12 +77,10 @@ TEAM20_ANALYTIC_STEEL_VOL = (
 _SOLVE_ENV = "MAGWAVE_TEAM20_SOLVE"
 
 _SOLVE_REASON = (
-    "TEAM 20 field solves are not in the default suite: on the pinned "
-    "scimulate/elmer:latest (Elmer 9.0) the multi-body AV system does not reach an "
-    "engineering linear tolerance. Measured: tree gauge + bicgstab2 + no preconditioner "
-    "plateaus at 7.4e-4 relative residual on 22 680 hexes and segfaults (core dumped) on "
-    "43 296 hexes; ILU0/1/2 preconditioning give NaN or divergence; CG on the tree-gauge "
-    "system reaches 3.0e-2 in 5000 iterations; UMFPACK fails to factorise. Run with "
+    "TEAM 20 field solves are not in the default suite because a full refined solve is a "
+    "multi-minute Docker run (68 850 hexes, ~414 s on the reference host). The solve itself "
+    "converges: tree gauge with direct MUMPS, single-threaded and unbounded stack, reaches "
+    "1e-5 nonlinear tolerance in ~7 Newton iterations. Run with "
     f"{_SOLVE_ENV}=1 to reproduce. See docs/adr/0018-tier2-multibody-team20.md."
 )
 
@@ -94,20 +99,64 @@ def _load_team20_case() -> Case:
 
 
 def _required_coords_for_case(case: Case) -> tuple[list[float], list[float], list[float]]:
-    axis_index = {"x": 0, "y": 1, "z": 2}
-    req: list[list[float]] = [
+    return (
         [float(p.point[0]) for p in case.probes],
         [float(p.point[1]) for p in case.probes],
         [float(p.point[2]) for p in case.probes],
-    ]
-    for avg in case.averages:
-        ax = axis_index[avg.axis]
-        rem = [i for i in (0, 1, 2) if i != ax]
-        u_vals, v_vals, _ = _surface_average_grid(avg)
-        req[ax].append(float(avg.at))
-        req[rem[0]].extend(u_vals)
-        req[rem[1]].extend(v_vals)
-    return req[0], req[1], req[2]
+    )
+
+
+def _with_graded_team20_sizes(case: Case) -> Case:
+    assert case.assembly is not None
+    if any(reg.element_size is not None for reg in case.assembly.regions):
+        return case
+    size_map: dict[str, float | tuple[float, float, float]] = {
+        "pole": (0.0025, 0.0025, 0.01),
+        "yoke": (0.005, 0.005, 0.005),
+    }
+    graded_regions = tuple(
+        replace(reg, element_size=size_map[reg.name]) if reg.name in size_map else reg
+        for reg in case.assembly.regions
+    )
+    return replace(case, assembly=replace(case.assembly, regions=graded_regions))
+
+
+def _with_no_region_sizes(case: Case, *, element_size: float) -> Case:
+    """Return ``case`` with every region's element_size cleared and a coarse scalar size."""
+    assert case.assembly is not None
+    bare_regions = tuple(replace(reg, element_size=None) for reg in case.assembly.regions)
+    return replace(
+        case,
+        assembly=replace(case.assembly, regions=bare_regions, element_size=element_size),
+    )
+
+
+def _write_test_vtu(path: Path, points: np.ndarray, b_nodal: np.ndarray) -> None:
+    pts_f64 = np.ascontiguousarray(points, dtype="<f8")
+    b_f64 = np.ascontiguousarray(b_nodal, dtype="<f8")
+    pts_bytes = pts_f64.tobytes()
+    b_bytes = b_f64.tobytes()
+    pts_block = struct.pack("<I", len(pts_bytes)) + pts_bytes
+    b_block = struct.pack("<I", len(b_bytes)) + b_bytes
+    offset_b = len(pts_block)
+    header = (
+        '<?xml version="1.0"?>\n'
+        '<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">\n'
+        "  <UnstructuredGrid>\n"
+        f'    <Piece NumberOfPoints="{pts_f64.shape[0]}" NumberOfCells="0">\n'
+        "      <Points>\n"
+        '        <DataArray type="Float64" NumberOfComponents="3" format="appended" offset="0"/>\n'
+        "      </Points>\n"
+        "      <PointData>\n"
+        '        <DataArray type="Float64" Name="magnetic flux density" NumberOfComponents="3" '
+        f'format="appended" offset="{offset_b}"/>\n'
+        "      </PointData>\n"
+        "    </Piece>\n"
+        "  </UnstructuredGrid>\n"
+        '  <AppendedData encoding="raw">\n_'
+    ).encode()
+    footer = b"\n  </AppendedData>\n</VTKFile>\n"
+    path.write_bytes(header + pts_block + b_block + footer)
 
 
 def _read_mesh_nodes_and_elements(
@@ -211,6 +260,278 @@ def test_team20_assembly_case_roundtrip_and_tier_refusals() -> None:
     # Elmer accepts the case.
     elmer_probs = ElmerEngine(material_model="nonlinear").validate(case)
     assert elmer_probs == []
+
+
+def test_team20_region_element_size_roundtrip_and_validation() -> None:
+    """AssemblyRegion.element_size omits when None, serialises as 3-list when set, and validates."""
+    case = _load_team20_case()
+    assert case.assembly is not None
+    raw_absent = replace(
+        case,
+        assembly=replace(
+            case.assembly,
+            regions=tuple(replace(reg, element_size=None) for reg in case.assembly.regions),
+        ),
+    ).to_dict()
+    assert all("element_size" not in reg_doc for reg_doc in raw_absent["assembly"]["regions"])
+
+    # Scalar element_size normalises to a uniform 3-tuple and serialises as a 3-list.
+    scalar_reg = AssemblyRegion(
+        name="pole",
+        role="steel",
+        boxes=((-0.0125, 0.0125, -0.005, 0.005, 0.0266, 0.125),),
+        material="steel-team20",
+        element_size=0.0025,
+    )
+    assert scalar_reg.element_size == (0.0025, 0.0025, 0.0025)
+    assert scalar_reg.to_dict()["element_size"] == [0.0025, 0.0025, 0.0025]
+
+    graded = _with_graded_team20_sizes(case)
+    graded_json = graded.to_json()
+    reloaded = Case.from_json(graded_json)
+    assert reloaded == graded
+    assert reloaded.to_json() == graded_json
+    assert validate_case_data(reloaded.to_dict()).valid is True
+
+    # JSON scalar input is accepted and serialises as a 3-list.
+    doc = graded.to_dict()
+    doc["assembly"]["regions"][0]["element_size"] = 0.004
+    from_scalar_json = Case.from_dict(doc)
+    assert from_scalar_json.assembly is not None
+    assert from_scalar_json.assembly.regions[0].element_size == (0.004, 0.004, 0.004)
+    assert from_scalar_json.to_dict()["assembly"]["regions"][0]["element_size"] == [
+        0.004,
+        0.004,
+        0.004,
+    ]
+
+    for bad_es in (0.0, -0.001, math.nan, math.inf, True, [0.002, 0.002], [0.002, 0.0, 0.002]):
+        with pytest.raises(CaseError, match="element_size"):
+            AssemblyRegion(
+                name="pole",
+                role="steel",
+                boxes=((-0.0125, 0.0125, -0.005, 0.005, 0.0266, 0.125),),
+                material="steel-team20",
+                element_size=bad_es,  # type: ignore[arg-type]
+            )
+
+
+def test_team20_graded_mesh_resolution_and_determinism(tmp_path: Path) -> None:
+    """Graded TEAM 20 mesh meets pole/gap/yoke cell counts, volume tolerance, positive hexes, determinism."""
+    case = _with_graded_team20_sizes(_load_team20_case())
+    assert case.assembly is not None
+    elem_size = float(case.assembly.element_size or 0.012)
+
+    mesh_a = tmp_path / "graded_a"
+    info_a = write_assembly_mesh(
+        mesh_a,
+        regions=case.assembly.regions,
+        outer_box=case.assembly.outer_box,
+        element_size=elem_size,
+        required_coords=_required_coords_for_case(case),
+    )
+
+    pole_cells, gap_cells = _assembly_resolution_counts(case.assembly.regions, info_a)
+    assert pole_cells == 4
+    assert gap_cells == 3
+
+    # Yoke legs (x) and yoke top/bottom plates (z) and yoke y-span each >= 5 cells.
+    gx = info_a["axis_lines"]["x"]
+    gy = info_a["axis_lines"]["y"]
+    gz = info_a["axis_lines"]["z"]
+    x_mid = [0.5 * (gx[i] + gx[i + 1]) for i in range(len(gx) - 1)]
+    y_mid = [0.5 * (gy[j] + gy[j + 1]) for j in range(len(gy) - 1)]
+    z_mid = [0.5 * (gz[k] + gz[k + 1]) for k in range(len(gz) - 1)]
+
+    left_leg_cells = sum(1 for xm in x_mid if -0.0635 <= xm <= -0.0385)
+    right_leg_cells = sum(1 for xm in x_mid if 0.0385 <= xm <= 0.0635)
+    bottom_plate_cells = sum(1 for zm in z_mid if 0.0 <= zm <= 0.025)
+    top_plate_cells = sum(1 for zm in z_mid if 0.125 <= zm <= 0.15)
+    yoke_y_cells = sum(1 for ym in y_mid if -0.0125 <= ym <= 0.0125)
+    assert left_leg_cells >= 5
+    assert right_leg_cells >= 5
+    assert bottom_plate_cells >= 5
+    assert top_plate_cells >= 5
+    assert yoke_y_cells >= 5
+    assert info_a["region_cells"]["yoke"][1] >= 5
+
+    meshed_steel = info_a["region_volumes"]["pole"] + info_a["region_volumes"]["yoke"]
+    rel_err = abs(meshed_steel - TEAM20_ANALYTIC_STEEL_VOL) / TEAM20_ANALYTIC_STEEL_VOL
+    assert rel_err <= 0.005
+
+    coords, elements = _read_mesh_nodes_and_elements(mesh_a)
+    assert all(_hex_volume(coords, hx) > 0.0 for hx in elements)
+
+    mesh_b = tmp_path / "graded_b"
+    info_b = write_assembly_mesh(
+        mesh_b,
+        regions=case.assembly.regions,
+        outer_box=case.assembly.outer_box,
+        element_size=elem_size,
+        required_coords=_required_coords_for_case(case),
+    )
+    assert info_a == info_b
+    for fname in ("mesh.header", "mesh.nodes", "mesh.elements", "mesh.boundary"):
+        assert (mesh_a / fname).read_bytes() == (mesh_b / fname).read_bytes()
+
+
+def test_team20_probes_on_nodes_averages_decoupled(tmp_path: Path) -> None:
+    """Probes land on exact mesh nodes while surface-average sample points are decoupled."""
+    case = _with_graded_team20_sizes(_load_team20_case())
+    eng = ElmerEngine(material_model="nonlinear")
+    mesh_info, _sif, _kind = eng._prepare_assembly(case, tmp_path / "mesh")
+
+    coords, _ = _read_mesh_nodes_and_elements(tmp_path / "mesh")
+    points = np.asarray(coords, dtype=np.float64)
+    probe_indices = _vectorized_node_indices(points, [p.point for p in case.probes])
+    assert len(probe_indices) == len(case.probes)
+
+    # pole_mean_Bz sits at z = 0.075, which is not forced into axis_lines["z"].
+    gz = np.asarray(mesh_info["axis_lines"]["z"], dtype=np.float64)
+    pole_avg = next(a for a in case.averages if a.name == "pole_mean_Bz")
+    assert float(np.min(np.abs(gz - pole_avg.at))) > 1e-4
+
+
+def test_team20_trilinear_sample_reproduces_affine_field() -> None:
+    """_trilinear_sample reproduces any 3D affine nodal vector field to 1e-12."""
+    gx = [-0.05, -0.01, 0.0, 0.02, 0.07]
+    gy = [-0.04, -0.005, 0.015, 0.05]
+    gz = [0.0, 0.025, 0.06, 0.11, 0.16]
+    coords = np.array([(x, y, z) for x in gx for y in gy for z in gz], dtype=np.float64)
+
+    def affine_field(xyz: np.ndarray) -> np.ndarray:
+        x = xyz[..., 0]
+        y = xyz[..., 1]
+        z = xyz[..., 2]
+        return np.stack(
+            [
+                1.25 - 3.4 * x + 0.7 * y + 2.1 * z,
+                -0.8 + 1.1 * x - 4.2 * y + 0.5 * z,
+                0.35 + 2.6 * x - 1.9 * y - 5.3 * z,
+            ],
+            axis=-1,
+        )
+
+    b_nodal = affine_field(coords)
+    axis_lines = {"x": gx, "y": gy, "z": gz}
+    for pt in [(0.007, 0.003, 0.041), (-0.023, 0.027, 0.089), (0.0125, -0.002, 0.075)]:
+        got = _trilinear_sample(axis_lines, b_nodal, pt)
+        expected = affine_field(np.array(pt, dtype=np.float64))
+        assert got == pytest.approx(expected, abs=1e-12)
+
+
+def test_team20_direct_mumps_deck_and_docker_flags() -> None:
+    """Direct MUMPS deck block replaces iterative solver lines, and Docker flags are pinned."""
+    case = _load_team20_case()
+    assert case.assembly is not None
+    mat = load_library().get("steel-team20")
+    regions = [(1, "Air", "air", None)]
+    for idx, reg in enumerate(case.assembly.regions, start=2):
+        regions.append((idx, reg.name, reg.role, reg.current_density))
+
+    sif = assembly_sif(
+        regions=regions,
+        steel_material=mat.name,
+        bh_table=mat.bh_table,
+        saturation_B=mat.saturation_B,
+        outer_boundary_ids=(1, 2, 3, 4, 5, 6),
+        output_name="result",
+        gauge="tree",
+        use_piola=False,
+        linear_solver_type="direct",
+        linear_direct_method="mumps",
+    )
+    solver1 = sif.split("Solver 2", 1)[0]
+    assert "Linear System Solver = direct" in solver1
+    assert "Linear System Direct Method = mumps" in solver1
+    assert "Linear System Iterative Method" not in solver1
+    assert "Linear System Preconditioning" not in solver1
+    assert "Use Tree Gauge = Logical True" in solver1
+    assert "Use Piola Transform = Logical False" in solver1
+
+    with pytest.raises(ValueError, match="linear_direct_method"):
+        assembly_sif(
+            regions=regions,
+            steel_material=mat.name,
+            bh_table=mat.bh_table,
+            saturation_B=mat.saturation_B,
+            outer_boundary_ids=(1, 2, 3, 4, 5, 6),
+            output_name="result",
+            linear_solver_type="direct",
+            linear_direct_method="   ",
+        )
+
+    assert "OMP_NUM_THREADS=1" in ASSEMBLY_DOCKER_FLAGS
+    assert "stack=-1" in ASSEMBLY_DOCKER_FLAGS
+
+
+def test_team20_under_resolved_refusal_and_mocked_assembly_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under-resolved mesh is refused before Docker; mocked solve checks flags and report fields."""
+    raw_case = _load_team20_case()
+    eng = ElmerEngine(material_model="nonlinear", nonlinear_tolerance=1e-6)
+    assert eng.nonlinear_tolerance == 1e-6
+    coarse_case = _with_no_region_sizes(raw_case, element_size=0.02)
+    with pytest.raises(EngineError) as excinfo:
+        eng._prepare_assembly(coarse_case, tmp_path / "coarse_mesh")
+    assert any(
+        p.code == E_MESH_UNDER_RESOLVED and coarse_case.name in p.message and p.severity == "error"
+        for p in excinfo.value.problems
+    )
+
+    with pytest.raises(ValueError, match="nonlinear_tolerance"):
+        ElmerEngine(nonlinear_tolerance=0.0)
+
+    graded_case = _with_graded_team20_sizes(raw_case)
+    seen_cmds: list[list[str]] = []
+
+    monkeypatch.setattr("magwave.engines.elmer.engine.ensure_docker_image", lambda *_a, **_k: None)
+    monkeypatch.setattr("magwave.engines.elmer.engine.image_digest", lambda *_a, **_k: "sha256:0")
+
+    def _fake_solve(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen_cmds.append(list(cmd))
+        workdir = Path(cmd[cmd.index("-v") + 1].split(":", 1)[0])
+        sif_text = (workdir / "case.sif").read_text(encoding="utf-8")
+        assert "Linear System Solver = direct" in sif_text
+        assert "Linear System Direct Method = mumps" in sif_text
+        assert f"Nonlinear System Convergence Tolerance = {1e-6:.17g}" in sif_text
+
+        coords, _ = _read_mesh_nodes_and_elements(workdir / "mesh")
+        pts = np.asarray(coords, dtype=np.float64)
+        b_nodal = np.zeros_like(pts)
+        b_nodal[:, 2] = -1.75 + 0.5 * pts[:, 0]
+        _write_test_vtu(workdir / "result.vtu", pts, b_nodal)
+        (workdir / "solve.log").write_text(
+            "\n".join(
+                [
+                    "MAIN: Version: 9.0 (Rev: unknown, Compiled: 2024-04-12)",
+                    "ComputeChange: NS (ITER=1) (NRM,RELC): ( 0.10000000E+01  0.50000000E+00 ) :: mgdyn",
+                    "ComputeChange: NS (ITER=2) (NRM,RELC): ( 0.10000000E+01  0.50000000E-06 ) :: mgdyn",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="SOLVED\n", stderr="")
+
+    monkeypatch.setattr("magwave.engines.elmer.engine.subprocess.run", _fake_solve)
+    res, rep = eng.solve_with_report(graded_case)
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    img_idx = cmd.index(DEFAULT_IMAGE)
+    for flag in ASSEMBLY_DOCKER_FLAGS:
+        assert flag in cmd[:img_idx]
+
+    assert rep["solver"] == "tree gauge + direct MUMPS"
+    assert rep["docker_flags"] == list(ASSEMBLY_DOCKER_FLAGS)
+    assert rep["nonlinear_tolerance"] == 1e-6
+    assert rep["pole_thickness_cells"] == 4
+    assert rep["gap_cells"] == 3
+    assert len(res.samples) == len(graded_case.probes)
+    pole_avg = _avg_entry(rep, "pole_mean_Bz")
+    assert pole_avg["value"] == pytest.approx(-1.75, abs=1e-12)
+    assert pole_avg["rel_delta"] == pytest.approx(0.0, abs=1e-12)
 
 
 def test_team20_geometry_selfcheck(tmp_path: Path) -> None:
@@ -447,21 +768,21 @@ def team20_solves() -> dict[str, tuple[Case, Any, dict[str, Any]]]:
     _require_elmer_image()
     case = _load_team20_case()
     assert case.assembly is not None
-    elem_size = float(case.assembly.element_size or 0.0)
     eng = ElmerEngine(
         material_model="nonlinear",
-        assembly_element_size=elem_size,
-        solve_timeout_s=3600,
+        solve_timeout_s=1800,
         assembly_linear_tolerance=1.0e-3,
         assembly_linear_max_iterations=4000,
-        max_iterations=200,
+        max_iterations=40,
+        nonlinear_tolerance=1.0e-5,
     )
     res, rep = eng.solve_with_report(case)
     print(
-        f"\nTEAM 20 solve [h={elem_size} m]: "
+        f"\nTEAM 20 solve [graded mesh]: "
         f"nodes={rep['nodes']} elems={rep['elements']} wall={rep['wall_time_s']:.2f}s "
         f"iters={rep['iterations']} res={rep['final_relative_residual']:.3e} "
-        f"converged={rep['converged']}"
+        f"converged={rep['converged']} pole_thickness_cells={rep['pole_thickness_cells']} "
+        f"gap_cells={rep['gap_cells']} solver={rep['solver']!r}"
     )
     return {"fine": (case, res, rep)}
 
@@ -566,12 +887,12 @@ def test_team20_convergence_gate3(
     assert iters == 1
     assert relc == pytest.approx(2.0)
 
-    case = _load_team20_case()
+    case = _with_graded_team20_sizes(_load_team20_case())
     monkeypatch.setattr("magwave.engines.elmer.engine.ensure_docker_image", lambda *_a, **_k: None)
     monkeypatch.setattr("magwave.engines.elmer.engine.image_digest", lambda *_a, **_k: "sha256:0")
 
     def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        workdir = Path(cmd[cmd.index("-w") + 1])
+        workdir = Path(cmd[cmd.index("-v") + 1].split(":", 1)[0])
         (workdir / "solve.log").write_text(abort_log, encoding="utf-8")
         return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
 

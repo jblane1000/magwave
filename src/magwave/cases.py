@@ -194,6 +194,21 @@ def _positive_finite_size(value: Any, where: str) -> float:
     return float(value)
 
 
+def _parse_region_element_size(value: Any, where: str) -> tuple[float, float, float]:
+    if isinstance(value, bool):
+        _fail(where, "expected a finite number > 0 or a 3-element [sx, sy, sz] list")
+    if isinstance(value, int | float):
+        val = _positive_finite_size(value, where)
+        return (val, val, val)
+    if not isinstance(value, str | bytes) and isinstance(value, Sequence) and len(value) == 3:
+        return (
+            _positive_finite_size(value[0], f"{where}[0]"),
+            _positive_finite_size(value[1], f"{where}[1]"),
+            _positive_finite_size(value[2], f"{where}[2]"),
+        )
+    _fail(where, "expected a finite number > 0 or a 3-element [sx, sy, sz] list")
+
+
 def _triple(value: Any, where: str) -> tuple[float, float, float]:
     if isinstance(value, str | bytes) or not isinstance(value, Sequence) or len(value) != 3:
         _fail(where, "expected a list of three numbers")
@@ -1045,6 +1060,7 @@ class AssemblyRegion:
     boxes: tuple[Box, ...]
     material: str | None = None
     current_density: tuple[float, float, float] | None = None
+    element_size: float | tuple[float, float, float] | None = None
 
     def __post_init__(self) -> None:
         from .materials import load_library
@@ -1106,6 +1122,15 @@ class AssemblyRegion:
                     "forbidden when role is 'air'",
                 )
 
+        if self.element_size is not None:
+            object.__setattr__(
+                self,
+                "element_size",
+                _parse_region_element_size(
+                    self.element_size, f"assembly.region({name}).element_size"
+                ),
+            )
+
     def to_dict(self, *, length_exp10: int = 0) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "name": self.name,
@@ -1116,6 +1141,13 @@ class AssemblyRegion:
             payload["material"] = self.material
         if self.current_density is not None:
             payload["current_density"] = list(self.current_density)
+        if self.element_size is not None:
+            es = (
+                (float(self.element_size), float(self.element_size), float(self.element_size))
+                if isinstance(self.element_size, int | float)
+                else self.element_size
+            )
+            payload["element_size"] = list(_scale_triple(es, length_exp10))
         return _sorted(payload)
 
     @classmethod
@@ -1127,7 +1159,12 @@ class AssemblyRegion:
         length_exp10: int = 0,
     ) -> AssemblyRegion:
         doc = _mapping(data, where)
-        _keys(doc, where, ("name", "role", "boxes"), ("material", "current_density"))
+        _keys(
+            doc,
+            where,
+            ("name", "role", "boxes"),
+            ("material", "current_density", "element_size"),
+        )
         raw_boxes = doc["boxes"]
         if isinstance(raw_boxes, str | bytes) or not isinstance(raw_boxes, Sequence):
             _fail(f"{where}.boxes", "expected a list of boxes")
@@ -1144,12 +1181,22 @@ class AssemblyRegion:
                     _scale_power10(box[5], length_exp10),
                 )
             )
+        raw_es = doc.get("element_size")
+        element_size = (
+            None
+            if raw_es is None
+            else _scale_triple(
+                _parse_region_element_size(raw_es, f"{where}.element_size"),
+                length_exp10,
+            )
+        )
         return cls(
             name=doc["name"],
             role=doc["role"],
             boxes=tuple(scaled_boxes),
             material=doc.get("material"),
             current_density=doc.get("current_density"),
+            element_size=element_size,
         )
 
 
