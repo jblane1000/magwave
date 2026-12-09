@@ -117,6 +117,18 @@ PERMEABLE_DIMS: dict[str, tuple[str, ...]] = {
 PROBE_QUANTITIES = ("B", "F")
 PROBE_COMPONENTS = ("x", "y", "z", "magnitude")
 QUANTITY_UNITS = {"B": "T", "F": "N"}
+ASSEMBLY_ROLES: tuple[str, ...] = ("steel", "coil", "air")
+
+Box = tuple[float, float, float, float, float, float]
+
+
+def _boxes_overlap_positive_volume(a: Box, b: Box) -> bool:
+    """Return True iff two axis-aligned boxes share strictly positive 3D volume."""
+    return (
+        (min(a[1], b[1]) - max(a[0], b[0]) > 0.0)
+        and (min(a[3], b[3]) - max(a[2], b[2]) > 0.0)
+        and (min(a[5], b[5]) - max(a[4], b[4]) > 0.0)
+    )
 
 
 class CaseError(ValueError):
@@ -894,6 +906,380 @@ class MeshSpec:
         return cls(element_size=_scale_power10(size, length_exp10))
 
 
+def _bounds_pair(value: Any, where: str) -> tuple[float, float]:
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence) or len(value) != 2:
+        _fail(where, "expected a 2-element [lo, hi] list")
+    lo = _number(value[0], f"{where}[0]")
+    hi = _number(value[1], f"{where}[1]")
+    if hi <= lo:
+        _fail(where, f"requires hi > lo, got [{lo!r}, {hi!r}]")
+    return (lo, hi)
+
+
+def _box_coords(value: Any, where: str) -> Box:
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence) or len(value) != 6:
+        _fail(where, "expected a 6-element [x0, x1, y0, y1, z0, z1] list")
+    coords = tuple(_number(value[i], f"{where}[{i}]") for i in range(6))
+    x0, x1, y0, y1, z0, z1 = coords
+    if x1 <= x0:
+        _fail(where, f"requires x1 > x0, got [{x0!r}, {x1!r}]")
+    if y1 <= y0:
+        _fail(where, f"requires y1 > y0, got [{y0!r}, {y1!r}]")
+    if z1 <= z0:
+        _fail(where, f"requires z1 > z0, got [{z0!r}, {z1!r}]")
+    return (x0, x1, y0, y1, z0, z1)
+
+
+@dataclass(frozen=True)
+class SurfaceAverage:
+    """A uniform-grid planar surface average of magnetic flux density ``B``."""
+
+    name: str
+    quantity: str
+    component: str
+    axis: str
+    at: float
+    extent: tuple[tuple[float, float], tuple[float, float]]
+    samples: tuple[int, int]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "name", _text(self.name, "average.name"))
+        if self.quantity != "B":
+            _fail("average.quantity", f"expected 'B', got {self.quantity!r}")
+        if self.component not in PROBE_COMPONENTS:
+            _fail(
+                "average.component",
+                f"expected one of {list(PROBE_COMPONENTS)}, got {self.component!r}",
+            )
+        if self.axis not in FRAME_AXES:
+            _fail("average.axis", f"expected one of {list(FRAME_AXES)}, got {self.axis!r}")
+        object.__setattr__(self, "at", _number(self.at, "average.at"))
+        if (
+            isinstance(self.extent, str | bytes)
+            or not isinstance(self.extent, Sequence)
+            or len(self.extent) != 2
+        ):
+            _fail("average.extent", "expected two [lo, hi] coordinate pairs")
+        ext = (
+            _bounds_pair(self.extent[0], "average.extent[0]"),
+            _bounds_pair(self.extent[1], "average.extent[1]"),
+        )
+        object.__setattr__(self, "extent", ext)
+        if (
+            isinstance(self.samples, str | bytes)
+            or not isinstance(self.samples, Sequence)
+            or len(self.samples) != 2
+        ):
+            _fail("average.samples", "expected two integer sample counts >= 3")
+        parsed_samples: list[int] = []
+        for idx in range(2):
+            val = self.samples[idx]
+            if isinstance(val, bool) or not isinstance(val, int):
+                _fail(f"average.samples[{idx}]", f"expected an integer, got {type(val).__name__}")
+            if val < 3:
+                _fail(f"average.samples[{idx}]", f"must be >= 3, got {val}")
+            parsed_samples.append(val)
+        object.__setattr__(self, "samples", (parsed_samples[0], parsed_samples[1]))
+
+    def to_dict(self, *, length_exp10: int = 0) -> dict[str, Any]:
+        return _sorted(
+            {
+                "name": self.name,
+                "quantity": self.quantity,
+                "component": self.component,
+                "axis": self.axis,
+                "at": _scale_power10(self.at, length_exp10),
+                "extent": [
+                    [
+                        _scale_power10(self.extent[0][0], length_exp10),
+                        _scale_power10(self.extent[0][1], length_exp10),
+                    ],
+                    [
+                        _scale_power10(self.extent[1][0], length_exp10),
+                        _scale_power10(self.extent[1][1], length_exp10),
+                    ],
+                ],
+                "samples": [self.samples[0], self.samples[1]],
+            }
+        )
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        where: str = "average",
+        *,
+        length_exp10: int = 0,
+    ) -> SurfaceAverage:
+        doc = _mapping(data, where)
+        _keys(doc, where, ("name", "quantity", "component", "axis", "at", "extent", "samples"))
+        at_raw = _number(doc["at"], f"{where}.at")
+        if (
+            isinstance(doc["extent"], str | bytes)
+            or not isinstance(doc["extent"], Sequence)
+            or len(doc["extent"]) != 2
+        ):
+            _fail(f"{where}.extent", "expected two [lo, hi] coordinate pairs")
+        ext0 = _bounds_pair(doc["extent"][0], f"{where}.extent[0]")
+        ext1 = _bounds_pair(doc["extent"][1], f"{where}.extent[1]")
+        return cls(
+            name=doc["name"],
+            quantity=doc["quantity"],
+            component=doc["component"],
+            axis=doc["axis"],
+            at=_scale_power10(at_raw, length_exp10),
+            extent=(
+                (_scale_power10(ext0[0], length_exp10), _scale_power10(ext0[1], length_exp10)),
+                (_scale_power10(ext1[0], length_exp10), _scale_power10(ext1[1], length_exp10)),
+            ),
+            samples=doc["samples"],
+        )
+
+
+@dataclass(frozen=True)
+class AssemblyRegion:
+    """One named material or current-carrying region in an axis-aligned 3D assembly."""
+
+    name: str
+    role: str
+    boxes: tuple[Box, ...]
+    material: str | None = None
+    current_density: tuple[float, float, float] | None = None
+
+    def __post_init__(self) -> None:
+        from .materials import load_library
+
+        name = _text(self.name, "assembly.region.name")
+        object.__setattr__(self, "name", name)
+        if self.role not in ASSEMBLY_ROLES:
+            _fail(
+                f"assembly.region({name}).role",
+                f"expected one of {list(ASSEMBLY_ROLES)}, got {self.role!r}",
+            )
+        if isinstance(self.boxes, str | bytes) or not isinstance(self.boxes, Sequence):
+            _fail(f"assembly.region({name}).boxes", "expected a list of boxes")
+        boxes = tuple(
+            _box_coords(box, f"assembly.region({name}).boxes[{idx}]")
+            for idx, box in enumerate(self.boxes)
+        )
+        if not boxes:
+            _fail(f"assembly.region({name}).boxes", "at least one box is required")
+        for idx_a in range(len(boxes)):
+            for idx_b in range(idx_a + 1, len(boxes)):
+                if _boxes_overlap_positive_volume(boxes[idx_a], boxes[idx_b]):
+                    _fail(
+                        f"assembly.region({name}).boxes",
+                        f"boxes[{idx_a}] and boxes[{idx_b}] share a positive intersection volume",
+                    )
+        object.__setattr__(self, "boxes", boxes)
+
+        if self.role == "steel":
+            if self.material is None:
+                _fail(f"assembly.region({name}).material", "required when role is 'steel'")
+            material = _text(self.material, f"assembly.region({name}).material")
+            try:
+                load_library().get(material)
+            except ValueError as exc:
+                _fail(f"assembly.region({name}).material", str(exc))
+            object.__setattr__(self, "material", material)
+            if self.current_density is not None:
+                _fail(
+                    f"assembly.region({name}).current_density",
+                    "forbidden when role is 'steel'",
+                )
+        elif self.role == "coil":
+            if self.current_density is None:
+                _fail(f"assembly.region({name}).current_density", "required when role is 'coil'")
+            object.__setattr__(
+                self,
+                "current_density",
+                _triple(self.current_density, f"assembly.region({name}).current_density"),
+            )
+            if self.material is not None:
+                _fail(f"assembly.region({name}).material", "forbidden when role is 'coil'")
+        else:  # air
+            if self.material is not None:
+                _fail(f"assembly.region({name}).material", "forbidden when role is 'air'")
+            if self.current_density is not None:
+                _fail(
+                    f"assembly.region({name}).current_density",
+                    "forbidden when role is 'air'",
+                )
+
+    def to_dict(self, *, length_exp10: int = 0) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "name": self.name,
+            "role": self.role,
+            "boxes": [[_scale_power10(coord, length_exp10) for coord in box] for box in self.boxes],
+        }
+        if self.material is not None:
+            payload["material"] = self.material
+        if self.current_density is not None:
+            payload["current_density"] = list(self.current_density)
+        return _sorted(payload)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        where: str = "assembly.region",
+        *,
+        length_exp10: int = 0,
+    ) -> AssemblyRegion:
+        doc = _mapping(data, where)
+        _keys(doc, where, ("name", "role", "boxes"), ("material", "current_density"))
+        raw_boxes = doc["boxes"]
+        if isinstance(raw_boxes, str | bytes) or not isinstance(raw_boxes, Sequence):
+            _fail(f"{where}.boxes", "expected a list of boxes")
+        scaled_boxes: list[Box] = []
+        for idx, raw_box in enumerate(raw_boxes):
+            box = _box_coords(raw_box, f"{where}.boxes[{idx}]")
+            scaled_boxes.append(
+                (
+                    _scale_power10(box[0], length_exp10),
+                    _scale_power10(box[1], length_exp10),
+                    _scale_power10(box[2], length_exp10),
+                    _scale_power10(box[3], length_exp10),
+                    _scale_power10(box[4], length_exp10),
+                    _scale_power10(box[5], length_exp10),
+                )
+            )
+        return cls(
+            name=doc["name"],
+            role=doc["role"],
+            boxes=tuple(scaled_boxes),
+            material=doc.get("material"),
+            current_density=doc.get("current_density"),
+        )
+
+
+@dataclass(frozen=True)
+class AssemblySpec:
+    """Axis-aligned 3D multi-body assembly enclosed in an outer air box."""
+
+    regions: tuple[AssemblyRegion, ...]
+    outer_box: tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
+    element_size: float | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.regions, str | bytes) or not isinstance(self.regions, Sequence):
+            _fail("assembly.regions", "expected a list of AssemblyRegion")
+        regions = tuple(self.regions)
+        if not regions:
+            _fail("assembly.regions", "at least one region is required")
+        seen_names: set[str] = set()
+        for idx, region in enumerate(regions):
+            if not isinstance(region, AssemblyRegion):
+                _fail(
+                    f"assembly.regions[{idx}]",
+                    f"expected AssemblyRegion, got {type(region).__name__}",
+                )
+            if region.name in seen_names:
+                _fail("assembly.regions", f"duplicate region name {region.name!r}")
+            seen_names.add(region.name)
+        object.__setattr__(self, "regions", regions)
+
+        if (
+            isinstance(self.outer_box, str | bytes)
+            or not isinstance(self.outer_box, Sequence)
+            or len(self.outer_box) != 3
+        ):
+            _fail("assembly.outer_box", "expected three [lo, hi] axis bounds")
+        outer = (
+            _bounds_pair(self.outer_box[0], "assembly.outer_box[0]"),
+            _bounds_pair(self.outer_box[1], "assembly.outer_box[1]"),
+            _bounds_pair(self.outer_box[2], "assembly.outer_box[2]"),
+        )
+        object.__setattr__(self, "outer_box", outer)
+
+        (ox0, ox1), (oy0, oy1), (oz0, oz1) = outer
+        all_boxes: list[tuple[str, int, Box]] = []
+        for region in regions:
+            for b_idx, box in enumerate(region.boxes):
+                x0, x1, y0, y1, z0, z1 = box
+                if not (x0 > ox0 and x1 < ox1 and y0 > oy0 and y1 < oy1 and z0 > oz0 and z1 < oz1):
+                    _fail(
+                        f"assembly.region({region.name}).boxes[{b_idx}]",
+                        f"box {box!r} must lie strictly inside outer_box {outer!r}",
+                    )
+                all_boxes.append((region.name, b_idx, box))
+
+        for i in range(len(all_boxes)):
+            name_a, idx_a, box_a = all_boxes[i]
+            for j in range(i + 1, len(all_boxes)):
+                name_b, idx_b, box_b = all_boxes[j]
+                if _boxes_overlap_positive_volume(box_a, box_b):
+                    _fail(
+                        "assembly.regions",
+                        f"region {name_a!r} boxes[{idx_a}] and region {name_b!r} boxes[{idx_b}] "
+                        "share a positive intersection volume",
+                    )
+
+        if self.element_size is not None:
+            object.__setattr__(
+                self,
+                "element_size",
+                _positive_finite_size(self.element_size, "assembly.element_size"),
+            )
+
+    def to_dict(self, *, length_exp10: int = 0) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "regions": [region.to_dict(length_exp10=length_exp10) for region in self.regions],
+            "outer_box": [
+                [
+                    _scale_power10(pair[0], length_exp10),
+                    _scale_power10(pair[1], length_exp10),
+                ]
+                for pair in self.outer_box
+            ],
+        }
+        if self.element_size is not None:
+            payload["element_size"] = _scale_power10(self.element_size, length_exp10)
+        return _sorted(payload)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        where: str = "case.assembly",
+        *,
+        length_exp10: int = 0,
+    ) -> AssemblySpec:
+        doc = _mapping(data, where)
+        _keys(doc, where, ("regions", "outer_box"), ("element_size",))
+        raw_regions = doc["regions"]
+        if isinstance(raw_regions, str | bytes) or not isinstance(raw_regions, Sequence):
+            _fail(f"{where}.regions", "expected a list of regions")
+        regions = tuple(
+            AssemblyRegion.from_dict(item, f"{where}.regions[{idx}]", length_exp10=length_exp10)
+            for idx, item in enumerate(raw_regions)
+        )
+        raw_outer = doc["outer_box"]
+        if (
+            isinstance(raw_outer, str | bytes)
+            or not isinstance(raw_outer, Sequence)
+            or len(raw_outer) != 3
+        ):
+            _fail(f"{where}.outer_box", "expected three [lo, hi] axis bounds")
+        ox = _bounds_pair(raw_outer[0], f"{where}.outer_box[0]")
+        oy = _bounds_pair(raw_outer[1], f"{where}.outer_box[1]")
+        oz = _bounds_pair(raw_outer[2], f"{where}.outer_box[2]")
+        outer = (
+            (_scale_power10(ox[0], length_exp10), _scale_power10(ox[1], length_exp10)),
+            (_scale_power10(oy[0], length_exp10), _scale_power10(oy[1], length_exp10)),
+            (_scale_power10(oz[0], length_exp10), _scale_power10(oz[1], length_exp10)),
+        )
+        raw_es = doc.get("element_size")
+        element_size = (
+            None
+            if raw_es is None
+            else _scale_power10(
+                _positive_finite_size(raw_es, f"{where}.element_size"), length_exp10
+            )
+        )
+        return cls(regions=regions, outer_box=outer, element_size=element_size)
+
+
 @dataclass(frozen=True)
 class Case:
     """A complete, reproducible benchmark or user case.
@@ -915,6 +1301,8 @@ class Case:
     mesh: MeshSpec | None = None
     units: UnitSpec = field(default_factory=UnitSpec)
     frame: FrameSpec = field(default_factory=FrameSpec)
+    assembly: AssemblySpec | None = None
+    averages: tuple[SurfaceAverage, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _text(self.name, "case.name"))
@@ -924,6 +1312,11 @@ class Case:
             _fail("case.units", f"expected UnitSpec, got {type(self.units).__name__}")
         if not isinstance(self.frame, FrameSpec):
             _fail("case.frame", f"expected FrameSpec, got {type(self.frame).__name__}")
+        if self.assembly is not None and not isinstance(self.assembly, AssemblySpec):
+            _fail(
+                "case.assembly",
+                f"expected AssemblySpec or None, got {type(self.assembly).__name__}",
+            )
 
         if isinstance(self.sources, str) or not isinstance(self.sources, Sequence):
             _fail("case.sources", "expected a list of strings")
@@ -932,7 +1325,7 @@ class Case:
             _fail("case.sources", "at least one provenance string is required")
         object.__setattr__(self, "sources", sources)
 
-        for field_name in ("components", "probes", "expected"):
+        for field_name in ("components", "probes", "expected", "averages"):
             if isinstance(getattr(self, field_name), str | bytes) or not isinstance(
                 getattr(self, field_name), Sequence
             ):
@@ -940,8 +1333,11 @@ class Case:
         components = tuple(self.components)
         probes = tuple(self.probes)
         expected = tuple(self.expected)
-        if not components:
+        averages = tuple(self.averages)
+        if self.assembly is None and not components:
             _fail("case.components", "at least one source is required")
+        if self.assembly is not None and components:
+            _fail("case.components", "must be empty when case.assembly is set")
         if not probes:
             _fail("case.probes", "at least one probe is required")
         if not expected:
@@ -954,6 +1350,13 @@ class Case:
         for probe in probes:
             if not isinstance(probe, Probe):
                 _fail("case.probes", f"unsupported probe {type(probe).__name__}")
+        avg_names: set[str] = set()
+        for avg in averages:
+            if not isinstance(avg, SurfaceAverage):
+                _fail("case.averages", f"unsupported average {type(avg).__name__}")
+            if avg.name in avg_names:
+                _fail("case.averages", f"duplicate average name {avg.name!r}")
+            avg_names.add(avg.name)
         for i, item in enumerate(expected):
             if not isinstance(item, ExpectedValue):
                 _fail("case.expected", f"unsupported expected value {type(item).__name__}")
@@ -961,6 +1364,7 @@ class Case:
         object.__setattr__(self, "components", components)
         object.__setattr__(self, "probes", probes)
         object.__setattr__(self, "expected", expected)
+        object.__setattr__(self, "averages", averages)
 
         tightest = min(item.tolerance for item in expected)
         if self.tolerance is None:
@@ -1037,6 +1441,10 @@ class Case:
             payload["mesh"] = self.mesh.to_dict(length_exp10=-length_exp)
         if self.temperature_c is not None and self.temperature_c != 20.0:
             payload["temperature_c"] = self.temperature_c
+        if self.assembly is not None:
+            payload["assembly"] = self.assembly.to_dict(length_exp10=-length_exp)
+        if self.averages:
+            payload["averages"] = [avg.to_dict(length_exp10=-length_exp) for avg in self.averages]
         return _sorted(payload)
 
     @classmethod
@@ -1065,7 +1473,7 @@ class Case:
                 "units",
                 "frame",
             ),
-            ("tolerance", "manifest", "temperature_c", "mesh"),
+            ("tolerance", "manifest", "temperature_c", "mesh", "assembly", "averages"),
         )
         units = UnitSpec.from_dict(doc["units"], "case.units")
         frame = FrameSpec.from_dict(doc["frame"], "case.frame")
@@ -1101,6 +1509,23 @@ class Case:
         mesh: MeshSpec | None = None
         if raw_mesh is not None:
             mesh = MeshSpec.from_dict(raw_mesh, "case.mesh", length_exp10=length_exp)
+
+        raw_assembly = doc.get("assembly")
+        assembly: AssemblySpec | None = None
+        if raw_assembly is not None:
+            assembly = AssemblySpec.from_dict(
+                raw_assembly, "case.assembly", length_exp10=length_exp
+            )
+
+        raw_averages = doc.get("averages")
+        parsed_averages: list[SurfaceAverage] = []
+        if raw_averages is not None:
+            if isinstance(raw_averages, str | bytes) or not isinstance(raw_averages, Sequence):
+                _fail("case.averages", "expected a list")
+            for idx, item in enumerate(raw_averages):
+                parsed_averages.append(
+                    SurfaceAverage.from_dict(item, f"case.averages[{idx}]", length_exp10=length_exp)
+                )
 
         parsed_expected: list[ExpectedValue] = []
         for i, item in enumerate(expected):
@@ -1143,6 +1568,8 @@ class Case:
             mesh=mesh,
             units=units,
             frame=frame,
+            assembly=assembly,
+            averages=tuple(parsed_averages),
         )
 
     def to_json(self, indent: int = 2) -> str:

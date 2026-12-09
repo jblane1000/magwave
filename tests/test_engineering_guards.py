@@ -433,12 +433,14 @@ def test_mapper_does_not_borrow_the_next_constraints_tag(tmp_path):
 
 def test_mapper_counts_on_this_tree():
     """Breaks if any ADR constraint count drifts from the tagged repository state."""
-    # Pinned repository ADR constraint counts after triaging ADRs 0006-0009 and adding ADRs 0014-0017.
+    # Pinned repository ADR constraint counts after triaging ADRs 0006-0009 and adding ADRs
+    # 0014-0018. ADR 0018 (TEAM 20 multi-body assembly) adds 14 constraints: 10 enforced, 4
+    # prose-only, so the pin moves 115/92/23 -> 129/102/27 in the same commit that adds it.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 115
-    assert payload["enforced"] == 92
+    assert payload["constraints"] == 129
+    assert payload["enforced"] == 102
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 23
+    assert payload["prose_only"] == 27
     assert payload["dangling"] == []

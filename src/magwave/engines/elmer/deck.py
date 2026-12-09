@@ -581,3 +581,282 @@ Boundary Condition 1
 End
 """
     )
+
+
+def _format_real_zero(value: float) -> str:
+    val = float(value)
+    if val == 0.0:
+        return "0.0"
+    return f"{val:.17g}"
+
+
+def assembly_sif(
+    *,
+    regions: Sequence[tuple[int, str, str, tuple[float, float, float] | None]],
+    steel_material: str,
+    bh_table: Sequence[Sequence[float]] | None,
+    saturation_B: float | None,
+    outer_boundary_ids: Sequence[int],
+    output_name: str,
+    mesh_dir: str = "mesh",
+    material_model: str = "nonlinear",
+    linear_mu_r: float | None = None,
+    max_iterations: int = 50,
+    nonlinear_tol: float = 1e-8,
+    newton_after_iterations: int = 1,
+    relaxation_factor: float = 1.0,
+    abort_not_converged: bool = True,
+    gauge: str = "tree",
+    use_piola: bool = False,
+    linear_preconditioning: str = "none",
+    linear_method: str = "bicgstab2",
+    linear_tolerance: float = 1.0e-6,
+    linear_max_iterations: int = 8000,
+) -> str:
+    """Build a 3D Elmer SIF deck for a multi-body axis-aligned assembly.
+
+    Current-density body force keywords (``BodyForce:Real: 'Current Density 1'``,
+    ``'Current Density 2'``, ``'Current Density 3'``) confirmed against
+    ``/usr/share/elmersolver/lib/SOLVER.KEYWORDS`` in ``scimulate/elmer:latest``.
+
+    Gauge and linear-solver settings are explicit because this build of Elmer 9.0 cannot
+    use the B1 defaults here. Measured on the pinned image (TEAM 20 grid, 22 680 hexes):
+    ``Piola + Lagrange`` never reduced the residual (2.7 after 300 iterations); ``ILU1``
+    and ``ILU2`` preconditioning produced NaN at iteration 1 and ``ILU0`` diverged to 2.1e1;
+    CG on the tree-gauge system reached 3.0e-2 in 5000 iterations. ``tree`` gauge with
+    ``bicgstab2`` and no preconditioner is the only configuration that reduced the
+    residual monotonically (6.6e-4 after 3000 iterations). The tree gauge is
+    incompatible with the Piola transform (Elmer refuses the pair), so ``use_piola``
+    defaults to ``False``; on an axis-aligned hex grid the Piola transform is not needed.
+    """
+    if not regions:
+        raise ValueError("regions must not be empty")
+    bids = list(outer_boundary_ids)
+    if not bids:
+        raise ValueError("outer_boundary_ids must not be empty")
+    if material_model not in ("linear", "nonlinear"):
+        raise ValueError(f"material_model must be 'linear' or 'nonlinear', got {material_model!r}")
+    if (
+        isinstance(max_iterations, bool)
+        or not isinstance(max_iterations, int)
+        or max_iterations < 1
+    ):
+        raise ValueError(f"max_iterations must be an integer >= 1, got {max_iterations!r}")
+    if (
+        isinstance(nonlinear_tol, bool)
+        or not isinstance(nonlinear_tol, int | float)
+        or not math.isfinite(float(nonlinear_tol))
+        or float(nonlinear_tol) <= 0.0
+    ):
+        raise ValueError(f"nonlinear_tol must be finite and > 0, got {nonlinear_tol!r}")
+    if (
+        isinstance(newton_after_iterations, bool)
+        or not isinstance(newton_after_iterations, int)
+        or newton_after_iterations < 0
+    ):
+        raise ValueError(
+            f"newton_after_iterations must be an integer >= 0, got {newton_after_iterations!r}"
+        )
+    if (
+        isinstance(relaxation_factor, bool)
+        or not isinstance(relaxation_factor, int | float)
+        or not math.isfinite(float(relaxation_factor))
+        or float(relaxation_factor) <= 0.0
+        or float(relaxation_factor) > 1.0
+    ):
+        raise ValueError(f"relaxation_factor must be in (0, 1], got {relaxation_factor!r}")
+    if not isinstance(linear_preconditioning, str) or not linear_preconditioning.strip():
+        raise ValueError(
+            f"linear_preconditioning must be a non-empty string, got {linear_preconditioning!r}"
+        )
+    precond = linear_preconditioning.strip()
+    if gauge not in ("tree", "lagrange", "none"):
+        raise ValueError(f"gauge must be 'tree', 'lagrange' or 'none', got {gauge!r}")
+    if (
+        isinstance(linear_tolerance, bool)
+        or not isinstance(linear_tolerance, int | float)
+        or not math.isfinite(float(linear_tolerance))
+        or float(linear_tolerance) <= 0.0
+    ):
+        raise ValueError(f"linear_tolerance must be finite and > 0, got {linear_tolerance!r}")
+    if (
+        isinstance(linear_max_iterations, bool)
+        or not isinstance(linear_max_iterations, int)
+        or linear_max_iterations < 1
+    ):
+        raise ValueError(
+            f"linear_max_iterations must be an integer >= 1, got {linear_max_iterations!r}"
+        )
+    if gauge == "tree" and use_piola:
+        raise ValueError(
+            "the tree gauge cannot be combined with the Piola transform "
+            "(Elmer refuses the pair); set use_piola=False"
+        )
+    piola_str = "True" if use_piola else "False"
+    tree_str = "True" if gauge == "tree" else "False"
+    lagrange_str = "True" if gauge == "lagrange" else "False"
+    symmetric_str = "True"  # Elmer keeps the symmetric kernel for both gauge choices here
+
+    has_steel = False
+    body_blocks: list[str] = []
+    body_forces: list[str] = []
+    coil_idx = 0
+
+    for body_idx, (body_id, name, role, current_density) in enumerate(regions, start=1):
+        if role not in ("air", "coil", "steel"):
+            raise ValueError(f"region {name!r}: unsupported role {role!r}")
+        material_id = 2 if role == "steel" else 1
+        if role == "steel":
+            has_steel = True
+        bf_line = ""
+        if role == "coil":
+            if current_density is None or len(current_density) != 3:
+                raise ValueError(f"coil region {name!r} requires a 3-vector current_density")
+            if any(
+                isinstance(v, bool) or not isinstance(v, int | float) or not math.isfinite(float(v))
+                for v in current_density
+            ):
+                raise ValueError(
+                    f"coil region {name!r} current_density must be 3 finite numbers, "
+                    f"got {current_density!r}"
+                )
+            coil_idx += 1
+            bf_line = f"  Body Force = {coil_idx}\n"
+            jx, jy, jz = (
+                _format_real_zero(current_density[0]),
+                _format_real_zero(current_density[1]),
+                _format_real_zero(current_density[2]),
+            )
+            body_forces.append(
+                f"""Body Force {coil_idx}
+  Name = "coil {name}"
+  Current Density 1 = Real {jx}
+  Current Density 2 = Real {jy}
+  Current Density 3 = Real {jz}
+End"""
+            )
+        body_blocks.append(
+            f"""Body {body_idx}
+  Target Bodies(1) = {int(body_id)}
+  Name = "{name}"
+  Equation = 1
+  Material = {material_id}
+{bf_line}End"""
+        )
+
+    material2_block = ""
+    if has_steel:
+        if material_model == "nonlinear":
+            if bh_table is None:
+                raise ValueError(f"material {steel_material!r}: bh_table is required for nonlinear")
+            hb_points = _format_hb_curve_points(
+                bh_table,
+                material_name=steel_material,
+                saturation_B=saturation_B,
+            )
+            hb_lines = "\n".join(f"      {b:.10g} {h:.10g}" for b, h in hb_points)
+            material2_block = f"""
+Material 2
+  H-B Curve = Variable "dummy"
+    Real Cubic Monotone
+{hb_lines}
+    End
+  Relative Permittivity = 1.0
+  Electric Conductivity = 0.0
+End
+"""
+        else:
+            if (
+                linear_mu_r is None
+                or isinstance(linear_mu_r, bool)
+                or not isinstance(linear_mu_r, int | float)
+                or not math.isfinite(float(linear_mu_r))
+                or float(linear_mu_r) <= 0.0
+            ):
+                raise ValueError(f"linear_mu_r must be finite and > 0, got {linear_mu_r!r}")
+            material2_block = f"""
+Material 2
+  Relative Permeability = {float(linear_mu_r):.17g}
+  Relative Permittivity = 1.0
+  Electric Conductivity = 0.0
+End
+"""
+
+    if material_model == "nonlinear" and has_steel:
+        abort_str = "True" if abort_not_converged else "False"
+        nonlinear_keys = f"""  Nonlinear System Max Iterations = {int(max_iterations)}
+  Nonlinear System Convergence Tolerance = {float(nonlinear_tol):.17g}
+  Nonlinear System Newton After Iterations = {int(newton_after_iterations)}
+  Nonlinear System Relaxation Factor = {float(relaxation_factor):.17g}
+  Nonlinear System Abort Not Converged = Logical {abort_str}
+"""
+    else:
+        nonlinear_keys = ""
+    solver_block = f"""Solver 1
+  Exec Solver = Always
+  Equation = "mgdyn"
+  Procedure = "MagnetoDynamics" "WhitneyAVSolver"
+  Variable = "AV"
+  Use Piola Transform = Logical {piola_str}
+  Fix Input Current Density = Logical false
+  Use Lagrange Gauge = Logical {lagrange_str}
+  Lagrange Gauge Penalization Coefficient = Real 1.0
+  Use Tree Gauge = Logical {tree_str}
+  Linear System Symmetric = Logical {symmetric_str}
+  Linear System Solver = iterative
+  Linear System Iterative Method = {linear_method}
+  Linear System Preconditioning = {precond}
+  Linear System Max Iterations = {int(linear_max_iterations)}
+  Linear System Convergence Tolerance = {float(linear_tolerance):.17g}
+  Linear System Residual Output = 50
+{nonlinear_keys}  Steady State Convergence Tolerance = 1e-11
+End
+
+Solver 2
+  Exec Solver = Always
+  Equation = "MGDynamicsCalc"
+  Procedure = "MagnetoDynamics" "MagnetoDynamicsCalcFields"
+  Potential Variable = String "AV"
+  Use Piola Transform = Logical {piola_str}
+  Calculate Magnetic Field Strength = Logical True
+  Calculate Magnetic Flux Density = Logical True
+  Calculate Elemental Fields = Logical True
+  Linear System Solver = iterative
+  Linear System Iterative Method = cg
+  Linear System Preconditioning = {precond}
+  Linear System Max Iterations = 3000
+  Linear System Convergence Tolerance = 1e-12
+End
+"""
+
+    bodies_text = "\n\n".join(body_blocks)
+    forces_text = ("\n\n".join(body_forces) + "\n") if body_forces else ""
+    bids_text = " ".join(str(bid) for bid in bids)
+
+    return (
+        _header_and_simulation(mesh_dir)
+        + f"""
+{bodies_text}
+
+Equation 1
+  Active Solvers(3) = 1 2 3
+End
+
+Material 1
+  Relative Permeability = 1.0
+  Relative Permittivity = 1.0
+  Electric Conductivity = 0.0
+End
+{material2_block}
+{solver_block}
+{_output_solver(output_name)}
+{forces_text}
+Boundary Condition 1
+  Target Boundaries({len(bids)}) = {bids_text}
+  Name = "outer"
+  AV {{e}} 1 = Real 0.0
+  AV {{e}} 2 = Real 0.0
+  AV {{e}} 3 = Real 0.0
+End
+"""
+    )

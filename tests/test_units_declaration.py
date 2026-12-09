@@ -70,7 +70,7 @@ def _base_case_doc() -> dict[str, Any]:
 
 def test_examples_and_corpus_roundtrip_byte_identically() -> None:
     example_paths = sorted(EXAMPLES_DIR.glob("*.json"))
-    assert len(example_paths) == 5
+    assert len(example_paths) == 6
     for path in example_paths:
         raw_bytes = path.read_bytes()
         raw_text = raw_bytes.decode("utf-8")
@@ -79,7 +79,8 @@ def test_examples_and_corpus_roundtrip_byte_identically() -> None:
         assert reserialised == raw_text
         assert reserialised.encode("utf-8") == raw_bytes
         assert loaded.units == UnitSpec(length="m", field="T", current="A", force="N")
-        assert loaded.frame == FrameSpec(axis="z", datum_face="")
+        expected_sym = "none" if path.name == "team20-field-3000at.json" else "axisymmetric"
+        assert loaded.frame == FrameSpec(axis="z", datum_face="", symmetry=expected_sym)
 
     corpus_path = ROOT / "src" / "magwave" / "benchmarks" / "cases.json"
     corpus_text = corpus_path.read_text(encoding="utf-8")

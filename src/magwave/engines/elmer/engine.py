@@ -7,12 +7,15 @@ import os
 import subprocess
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from ...cad.manifest import DEFECT_BLOCKING_KINDS
 from ...cad.roles import describe_defect
-from ...cases import Case, Coil, Magnet, Permeable, UniformField
+from ...cases import Case, Coil, Magnet, Permeable, SurfaceAverage, UniformField
 from ...materials import load_library
 from ...materials.nonlinear import validate_bh_table
 from ...units import MU0
@@ -28,13 +31,20 @@ from ..base import (
     raise_on_errors,
 )
 from .deck import (
+    assembly_sif,
     loop_sif,
     sphere_magnet_sif,
     sphere_nonlinear_uniform_field_sif,
     sphere_uniform_field_sif,
     uniform_field_sif,
 )
-from .mesh import node_at, write_box_mesh, write_ogrid_mesh, write_sphere_box_mesh
+from .mesh import (
+    node_at,
+    write_assembly_mesh,
+    write_box_mesh,
+    write_ogrid_mesh,
+    write_sphere_box_mesh,
+)
 from .runtime import (
     DEFAULT_IMAGE,
     ElmerUnavailableError,
@@ -152,6 +162,67 @@ def _refine_near_levels(
     return refined
 
 
+_AXIS_INDEX: dict[str, int] = {"x": 0, "y": 1, "z": 2}
+
+
+def _surface_average_grid(
+    avg: SurfaceAverage,
+) -> tuple[list[float], list[float], list[tuple[float, float, float]]]:
+    """Return ``(u_vals, v_vals, points_3d)`` for ``avg`` in ascending remaining-axis order."""
+    ax_idx = _AXIS_INDEX[avg.axis]
+    rem_axes = [idx for idx in (0, 1, 2) if idx != ax_idx]
+    (u0, u1), (v0, v1) = avg.extent
+    n0, n1 = avg.samples
+    u_vals = [u0 + (u1 - u0) * i / (n0 - 1) for i in range(n0)]
+    v_vals = [v0 + (v1 - v0) * j / (n1 - 1) for j in range(n1)]
+    points_3d: list[tuple[float, float, float]] = []
+    at_val = float(avg.at)
+    for u in u_vals:
+        for v in v_vals:
+            coords = [0.0, 0.0, 0.0]
+            coords[ax_idx] = at_val
+            coords[rem_axes[0]] = u
+            coords[rem_axes[1]] = v
+            points_3d.append((coords[0], coords[1], coords[2]))
+    return u_vals, v_vals, points_3d
+
+
+def _vectorized_node_indices(
+    points: np.ndarray,
+    targets: Sequence[tuple[float, float, float]],
+    tol: float = 1e-12,
+) -> list[int]:
+    """Return 0-based mesh node indices matching ``targets`` within ``tol``."""
+    indices: list[int] = []
+    px_col = points[:, 0]
+    py_col = points[:, 1]
+    pz_col = points[:, 2]
+    for target in targets:
+        px, py, pz = float(target[0]), float(target[1]), float(target[2])
+        cand_mask = (
+            (np.abs(px_col - px) <= tol)
+            & (np.abs(py_col - py) <= tol)
+            & (np.abs(pz_col - pz) <= tol)
+        )
+        cand_idx = np.flatnonzero(cand_mask)
+        if cand_idx.size > 0:
+            diffs = points[cand_idx] - np.array([px, py, pz], dtype=np.float64)
+            dists = np.linalg.norm(diffs, axis=1)
+            local_best = int(np.argmin(dists))
+            best_dist = float(dists[local_best])
+            if best_dist <= tol:
+                indices.append(int(cand_idx[local_best]))
+                continue
+        else:
+            dists_all = np.linalg.norm(points - np.array([px, py, pz], dtype=np.float64), axis=1)
+            best_dist = float(np.min(dists_all))
+        raise RuntimeError(
+            f"probe point {target!r} is not an exact mesh node "
+            f"(nearest node distance {best_dist:.3e} m > tol {tol:.3e} m)"
+        )
+    return indices
+
+
 class ElmerEngine:
     """Tier 2 3D magnetostatics solver driving Elmer WhitneyAVSolver via Docker.
 
@@ -177,6 +248,10 @@ class ElmerEngine:
         newton_after_iterations: int = DEFAULT_NEWTON_AFTER_ITERATIONS,
         box_half_extent: float | None = None,
         inner_box_half: float | None = None,
+        assembly_element_size: float | None = None,
+        solve_timeout_s: int = 900,
+        assembly_linear_tolerance: float = 1e-3,
+        assembly_linear_max_iterations: int = 4000,
     ) -> None:
         """Configure the Tier 2 Elmer engine.
 
@@ -187,6 +262,10 @@ class ElmerEngine:
         parts, and discretises the conductor cross-section into ``4 * r`` axial
         parts across ``[-w, w]`` and ``2 * r`` radial parts across ``[a - w, a + w]``.
         Level ``1`` reproduces Phase A1's mesh byte-for-byte.
+
+        ``assembly_element_size`` overrides ``case.assembly.element_size`` (metres) for
+        multi-body tensor-grid assembly meshes. ``solve_timeout_s`` sets the Docker
+        solver timeout (seconds, default 900) for assembly solves.
         """
         if not isinstance(image, str) or not image.strip():
             raise ValueError(f"image must be a non-empty string, got {image!r}")
@@ -256,6 +335,21 @@ class ElmerEngine:
             or float(inner_box_half) <= 0.0
         ):
             raise ValueError(f"inner_box_half must be positive and finite, got {inner_box_half!r}")
+        if assembly_element_size is not None and (
+            isinstance(assembly_element_size, bool)
+            or not isinstance(assembly_element_size, int | float)
+            or not math.isfinite(float(assembly_element_size))
+            or float(assembly_element_size) <= 0.0
+        ):
+            raise ValueError(
+                f"assembly_element_size must be positive and finite, got {assembly_element_size!r}"
+            )
+        if (
+            isinstance(solve_timeout_s, bool)
+            or not isinstance(solve_timeout_s, int)
+            or solve_timeout_s < 1
+        ):
+            raise ValueError(f"solve_timeout_s must be an integer >= 1, got {solve_timeout_s!r}")
 
         self._image = image.strip()
         self._allow_pull = bool(allow_pull)
@@ -271,6 +365,12 @@ class ElmerEngine:
         self._newton_after_iterations = int(newton_after_iterations)
         self._box_half_extent = None if box_half_extent is None else float(box_half_extent)
         self._inner_box_half = None if inner_box_half is None else float(inner_box_half)
+        self._assembly_element_size = (
+            None if assembly_element_size is None else float(assembly_element_size)
+        )
+        self._solve_timeout_s = int(solve_timeout_s)
+        self._assembly_linear_tolerance = float(assembly_linear_tolerance)
+        self._assembly_linear_max_iterations = int(assembly_linear_max_iterations)
         self._version = "ElmerSolver (pinned at solve time)"
 
     @property
@@ -312,6 +412,16 @@ class ElmerEngine:
     def inner_box_half(self) -> float | None:
         """Optional fixed inner box half-extent [m] for nested truncation sweeps."""
         return self._inner_box_half
+
+    @property
+    def assembly_element_size(self) -> float | None:
+        """Optional element size override [m] for multi-body assembly meshes."""
+        return self._assembly_element_size
+
+    @property
+    def solve_timeout_s(self) -> int:
+        """Docker solver timeout [s] for assembly solves."""
+        return self._solve_timeout_s
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -363,6 +473,9 @@ class ElmerEngine:
                             "error",
                         )
                     )
+
+        if case.assembly is not None:
+            return self._validate_assembly(case, problems)
 
         # 3. Component kinds: exactly one source (UniformField, single-turn loop Coil, or
         #    sphere Magnet) and at most one Permeable sphere paired with UniformField.
@@ -628,6 +741,141 @@ class ElmerEngine:
                     )
                 )
 
+        if case.averages:
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_QUANTITY,
+                    f"{case.name}: surface averages require a case.assembly specification",
+                    "error",
+                )
+            )
+
+        return problems
+
+    def _validate_assembly(self, case: Case, problems: list[Problem]) -> list[Problem]:
+        assert case.assembly is not None
+        assembly = case.assembly
+        if case.components:
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_SOURCE,
+                    f"{case.name}: assembly cases must not define components",
+                    "error",
+                )
+            )
+
+        steel_materials = {
+            reg.material for reg in assembly.regions if reg.role == "steel" and reg.material
+        }
+        if len(steel_materials) > 1:
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_MATERIAL,
+                    f"{case.name}: multiple steel materials {sorted(steel_materials)} are not "
+                    "supported in a single assembly solve",
+                    "error",
+                )
+            )
+        elif len(steel_materials) == 1:
+            mat_name = next(iter(steel_materials))
+            try:
+                mat = load_library().get(mat_name)
+            except ValueError as exc:
+                problems.append(
+                    Problem(
+                        E_UNSUPPORTED_MATERIAL,
+                        f"{case.name}: steel material error: {exc}",
+                        "error",
+                    )
+                )
+            else:
+                if self._material_model == "nonlinear":
+                    if mat.bh_table is None:
+                        problems.append(
+                            Problem(
+                                E_UNSUPPORTED_MATERIAL,
+                                f"{case.name}: steel material {mat.name!r} has no B-H table data; "
+                                "cannot solve with material_model='nonlinear'",
+                                "error",
+                            )
+                        )
+                    else:
+                        try:
+                            validate_bh_table(mat.bh_table, mat.name)
+                        except ValueError as exc:
+                            problems.append(
+                                Problem(E_UNSUPPORTED_MATERIAL, f"{case.name}: {exc}", "error")
+                            )
+                elif not math.isfinite(mat.mu_r) or mat.mu_r <= 0.0:
+                    problems.append(
+                        Problem(
+                            E_UNSUPPORTED_MATERIAL,
+                            f"{case.name}: steel material {mat.name!r} requires positive finite mu_r",
+                            "error",
+                        )
+                    )
+
+        for index, probe in enumerate(case.probes):
+            if probe.quantity != "B":
+                problems.append(
+                    Problem(
+                        E_UNSUPPORTED_QUANTITY,
+                        f"{case.name}: probe #{index} asks for {probe.quantity!r}; "
+                        "ElmerEngine samples magnetic flux density 'B' only",
+                        "error",
+                    )
+                )
+
+        (ox0, ox1), (oy0, oy1), (oz0, oz1) = assembly.outer_box
+        for index, probe in enumerate(case.probes):
+            px, py, pz = probe.point
+            if not (ox0 < px < ox1 and oy0 < py < oy1 and oz0 < pz < oz1):
+                problems.append(
+                    Problem(
+                        E_PROBE_OFF_MESH,
+                        f"{case.name}: probe #{index} at {probe.point} is not strictly inside "
+                        f"assembly outer_box {assembly.outer_box}",
+                        "error",
+                    )
+                )
+
+        for avg in case.averages:
+            if avg.quantity != "B":
+                problems.append(
+                    Problem(
+                        E_UNSUPPORTED_QUANTITY,
+                        f"{case.name}: average {avg.name!r} asks for {avg.quantity!r}; only 'B' is supported",
+                        "error",
+                    )
+                )
+            _, _, avg_pts = _surface_average_grid(avg)
+            for pt in avg_pts:
+                if not (ox0 < pt[0] < ox1 and oy0 < pt[1] < oy1 and oz0 < pt[2] < oz1):
+                    problems.append(
+                        Problem(
+                            E_PROBE_OFF_MESH,
+                            f"{case.name}: average {avg.name!r} point {pt} is not strictly inside "
+                            f"assembly outer_box {assembly.outer_box}",
+                            "error",
+                        )
+                    )
+                    break
+
+        elem_size = (
+            self._assembly_element_size
+            if self._assembly_element_size is not None
+            else assembly.element_size
+        )
+        min_edge = min(ox1 - ox0, oy1 - oy0, oz1 - oz0)
+        if elem_size is None or elem_size <= 0.0 or elem_size > min_edge / 20.0:
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_SOURCE,
+                    f"{case.name}: resolved assembly element_size={elem_size!r} m must be > 0 and "
+                    f"<= {min_edge / 20.0:.6g} m (1/20 of smallest outer_box edge)",
+                    "error",
+                )
+            )
         return problems
 
     def _prepare_uniform_field(
@@ -886,6 +1134,82 @@ class ElmerEngine:
         )
         return mesh_info, sif_text, "sphere_box"
 
+    def _prepare_assembly(
+        self,
+        case: Case,
+        mesh_dir: Path,
+    ) -> tuple[dict[str, Any], str, str]:
+        assert case.assembly is not None
+        assembly = case.assembly
+        elem_size = (
+            self._assembly_element_size
+            if self._assembly_element_size is not None
+            else assembly.element_size
+        )
+        assert elem_size is not None
+
+        req_coords: list[list[float]] = [
+            [float(p.point[0]) for p in case.probes],
+            [float(p.point[1]) for p in case.probes],
+            [float(p.point[2]) for p in case.probes],
+        ]
+        for avg in case.averages:
+            ax_idx = _AXIS_INDEX[avg.axis]
+            rem_axes = [idx for idx in (0, 1, 2) if idx != ax_idx]
+            u_vals, v_vals, _ = _surface_average_grid(avg)
+            req_coords[ax_idx].append(float(avg.at))
+            req_coords[rem_axes[0]].extend(u_vals)
+            req_coords[rem_axes[1]].extend(v_vals)
+
+        mesh_info = write_assembly_mesh(
+            mesh_dir,
+            regions=assembly.regions,
+            outer_box=assembly.outer_box,
+            element_size=float(elem_size),
+            required_coords=(req_coords[0], req_coords[1], req_coords[2]),
+        )
+
+        sif_regions: list[tuple[int, str, str, tuple[float, float, float] | None]] = [
+            (1, "Air", "air", None)
+        ]
+        steel_name = ""
+        bh_table = None
+        saturation_b = None
+        linear_mu_r = None
+        for idx, reg in enumerate(assembly.regions, start=2):
+            sif_regions.append((idx, reg.name, reg.role, reg.current_density))
+            if reg.role == "steel" and not steel_name:
+                assert reg.material is not None
+                mat = load_library().get(reg.material)
+                steel_name = mat.name
+                bh_table = mat.bh_table
+                saturation_b = mat.saturation_B
+                linear_mu_r = float(mat.mu_r)
+
+        sif_text = assembly_sif(
+            regions=sif_regions,
+            steel_material=steel_name,
+            bh_table=bh_table,
+            saturation_B=saturation_b,
+            outer_boundary_ids=(1, 2, 3, 4, 5, 6),
+            output_name="result",
+            mesh_dir="mesh",
+            material_model=self._material_model,
+            linear_mu_r=linear_mu_r,
+            max_iterations=self._max_iterations,
+            nonlinear_tol=self._tol,
+            newton_after_iterations=self._newton_after_iterations,
+            relaxation_factor=self._relaxation_factor,
+            abort_not_converged=True,
+            gauge="tree",
+            use_piola=False,
+            linear_preconditioning="none",
+            linear_method="bicgstab2",
+            linear_tolerance=self._assembly_linear_tolerance,
+            linear_max_iterations=self._assembly_linear_max_iterations,
+        )
+        return mesh_info, sif_text, "assembly"
+
     def solve(self, case: Case) -> Result:
         """Validate ``case``, invoke Elmer in Docker, and return nodal probe samples."""
         result, _ = self.solve_with_report(case)
@@ -912,36 +1236,43 @@ class ElmerEngine:
             mesh_dir.mkdir()
             os.chmod(mesh_dir, 0o777)  # noqa: S103
 
-            permeables = [comp for comp in case.components if isinstance(comp, Permeable)]
-            sources = [
-                comp for comp in case.components if isinstance(comp, UniformField | Coil | Magnet)
-            ]
-            component = sources[0]
-            if permeables and isinstance(component, UniformField):
-                mesh_info, sif_text, mesh_kind = self._prepare_sphere(
-                    case, component, permeables[0], mesh_dir
-                )
-            elif isinstance(component, Magnet):
-                mesh_info, sif_text, mesh_kind = self._prepare_magnet_sphere(
-                    case, component, mesh_dir
-                )
-            elif isinstance(component, UniformField):
-                mesh_info, sif_text, mesh_kind = self._prepare_uniform_field(
-                    case, component, mesh_dir
-                )
-            elif isinstance(component, Coil):
-                mesh_info, sif_text, mesh_kind = self._prepare_loop(case, component, mesh_dir)
-            else:  # pragma: no cover - guarded by validate()
-                raise EngineError(
-                    ENGINE_ID,
-                    [
-                        Problem(
-                            E_UNSUPPORTED_SOURCE,
-                            f"unsupported source {type(component).__name__}",
-                            "error",
-                        )
-                    ],
-                )
+            permeables: list[Permeable] = []
+            mesh_info: dict[str, Any]
+            if case.assembly is not None:
+                mesh_info, sif_text, mesh_kind = self._prepare_assembly(case, mesh_dir)
+            else:
+                permeables = [comp for comp in case.components if isinstance(comp, Permeable)]
+                sources = [
+                    comp
+                    for comp in case.components
+                    if isinstance(comp, UniformField | Coil | Magnet)
+                ]
+                component = sources[0]
+                if permeables and isinstance(component, UniformField):
+                    mesh_info, sif_text, mesh_kind = self._prepare_sphere(
+                        case, component, permeables[0], mesh_dir
+                    )
+                elif isinstance(component, Magnet):
+                    mesh_info, sif_text, mesh_kind = self._prepare_magnet_sphere(
+                        case, component, mesh_dir
+                    )
+                elif isinstance(component, UniformField):
+                    mesh_info, sif_text, mesh_kind = self._prepare_uniform_field(
+                        case, component, mesh_dir
+                    )
+                elif isinstance(component, Coil):
+                    mesh_info, sif_text, mesh_kind = self._prepare_loop(case, component, mesh_dir)
+                else:  # pragma: no cover - guarded by validate()
+                    raise EngineError(
+                        ENGINE_ID,
+                        [
+                            Problem(
+                                E_UNSUPPORTED_SOURCE,
+                                f"unsupported source {type(component).__name__}",
+                                "error",
+                            )
+                        ],
+                    )
 
             (workdir / "case.sif").write_text(sif_text, encoding="utf-8")
 
@@ -952,6 +1283,7 @@ class ElmerEngine:
                 "cp /w/mesh/result_t0001.vtu /w/result.vtu && "
                 "echo SOLVED"
             )
+            timeout_s = self._solve_timeout_s if case.assembly is not None else 900
             t0 = time.perf_counter()
             try:
                 proc = subprocess.run(
@@ -970,13 +1302,17 @@ class ElmerEngine:
                     ],
                     capture_output=True,
                     text=True,
-                    timeout=900,
+                    timeout=timeout_s,
                     check=False,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise EngineError(
                     ENGINE_ID,
-                    [Problem(E_ELMER_FAILED, "ElmerSolver timed out after 900 s", "error")],
+                    [
+                        Problem(
+                            E_ELMER_FAILED, f"ElmerSolver timed out after {timeout_s} s", "error"
+                        )
+                    ],
                 ) from exc
             wall_time_s = time.perf_counter() - t0
 
@@ -998,7 +1334,11 @@ class ElmerEngine:
             log_text = (
                 solve_log_path.read_text(encoding="utf-8", errors="replace") if has_log else ""
             )
-            is_nonlinear = bool(permeables and self._material_model == "nonlinear")
+            if case.assembly is not None:
+                has_steel = any(reg.role == "steel" for reg in case.assembly.regions)
+                is_nonlinear = bool(has_steel and self._material_model == "nonlinear")
+            else:
+                is_nonlinear = bool(permeables and self._material_model == "nonlinear")
             if is_nonlinear:
                 nl_converged, nl_iters, nl_final_res, nl_history = nonlinear_convergence_from_log(
                     log_text,
@@ -1032,39 +1372,121 @@ class ElmerEngine:
             points, vectors = read_nodal_vectors(vtu_path)
             b_nodal = vectors["magnetic flux density"]
 
-        points_list = points.tolist()
         samples: list[Sample] = []
         probe_reports: list[dict[str, Any]] = []
-        for probe in case.probes:
+        if case.assembly is not None:
             try:
-                idx = node_at(points_list, probe.point)
+                probe_indices = _vectorized_node_indices(
+                    points, [probe.point for probe in case.probes]
+                )
             except RuntimeError as exc:
                 raise EngineError(
                     ENGINE_ID,
                     [Problem(E_PROBE_OFF_MESH, str(exc), "error")],
                 ) from exc
-            vec = (float(b_nodal[idx, 0]), float(b_nodal[idx, 1]), float(b_nodal[idx, 2]))
-            samples.append(
-                Sample(
-                    point=probe.point,
-                    quantity="B",
-                    vector=vec,
-                    unit="T",
-                    component=probe.component,
+            for probe, idx in zip(case.probes, probe_indices, strict=True):
+                vec = (float(b_nodal[idx, 0]), float(b_nodal[idx, 1]), float(b_nodal[idx, 2]))
+                samples.append(
+                    Sample(
+                        point=probe.point,
+                        quantity="B",
+                        vector=vec,
+                        unit="T",
+                        component=probe.component,
+                    )
                 )
-            )
-            probe_reports.append(
+                probe_reports.append(
+                    {
+                        "point": list(probe.point),
+                        "component": probe.component,
+                        "value": float(pick(vec, probe.component)),
+                        "unit": "T",
+                    }
+                )
+        else:
+            points_list = points.tolist()
+            for probe in case.probes:
+                try:
+                    idx = node_at(points_list, probe.point)
+                except RuntimeError as exc:
+                    raise EngineError(
+                        ENGINE_ID,
+                        [Problem(E_PROBE_OFF_MESH, str(exc), "error")],
+                    ) from exc
+                vec = (float(b_nodal[idx, 0]), float(b_nodal[idx, 1]), float(b_nodal[idx, 2]))
+                samples.append(
+                    Sample(
+                        point=probe.point,
+                        quantity="B",
+                        vector=vec,
+                        unit="T",
+                        component=probe.component,
+                    )
+                )
+                probe_reports.append(
+                    {
+                        "point": list(probe.point),
+                        "component": probe.component,
+                        "value": float(pick(vec, probe.component)),
+                        "unit": "T",
+                    }
+                )
+
+        average_reports: list[dict[str, Any]] = []
+        for avg in case.averages:
+            _, _, avg_pts = _surface_average_grid(avg)
+            try:
+                avg_indices = _vectorized_node_indices(points, avg_pts)
+            except RuntimeError as exc:
+                raise EngineError(
+                    ENGINE_ID,
+                    [Problem(E_PROBE_OFF_MESH, str(exc), "error")],
+                ) from exc
+            b_vecs = b_nodal[avg_indices]
+            if avg.component == "x":
+                vals = b_vecs[:, 0]
+            elif avg.component == "y":
+                vals = b_vecs[:, 1]
+            elif avg.component == "z":
+                vals = b_vecs[:, 2]
+            else:
+                vals = np.linalg.norm(b_vecs, axis=1)
+            value = float(np.mean(vals))
+            n0, n1 = avg.samples
+            if (n0 - 1) % 2 == 0 and (n1 - 1) % 2 == 0:
+                vals_2d = vals.reshape((n0, n1))
+                half_vals = vals_2d[::2, ::2]
+                value_half: float | None = float(np.mean(half_vals))
+                samples_half: list[int] | None = [int(half_vals.shape[0]), int(half_vals.shape[1])]
+                rel_delta: float | None = abs(value - value_half) / max(abs(value), 1e-30)
+            else:
+                value_half = None
+                samples_half = None
+                rel_delta = None
+            average_reports.append(
                 {
-                    "point": list(probe.point),
-                    "component": probe.component,
-                    "value": float(pick(vec, probe.component)),
+                    "name": avg.name,
+                    "value": value,
                     "unit": "T",
+                    "value_half": value_half,
+                    "samples": [n0, n1],
+                    "samples_half": samples_half,
+                    "rel_delta": rel_delta,
+                    "nodes": int(n0 * n1),
                 }
             )
 
         self._version = format_provenance(solver_version, self._image, digest)
         if is_nonlinear:
-            mat = load_library().get(permeables[0].material)
+            if case.assembly is not None:
+                steel_mat_name = next(
+                    reg.material
+                    for reg in case.assembly.regions
+                    if reg.role == "steel" and reg.material is not None
+                )
+            else:
+                steel_mat_name = permeables[0].material
+            mat = load_library().get(steel_mat_name)
             material_desc = f"{mat.name} nonlinear H-B (Real Cubic Monotone)" + (
                 f", Ms={mat.saturation_B:g} T" if mat.saturation_B is not None else ""
             )
@@ -1123,6 +1545,23 @@ class ElmerEngine:
             report["final_relative_residual"] = nl_final_res
             report["residual_history"] = list(nl_history)
             report["material_model"] = convergence.material_model
+        if case.assembly is not None:
+            report["averages"] = average_reports
+            report["region_elements"] = mesh_info["region_elements"]
+            report["region_volumes"] = mesh_info["region_volumes"]
+            report["air_elements"] = mesh_info["air_elements"]
+            report["cell_size_max"] = mesh_info["cell_size_max"]
+            report["linear_preconditioning"] = "none"
+            report["linear_method"] = "bicgstab2"
+            report["linear_tolerance"] = self._assembly_linear_tolerance
+            report["linear_max_iterations"] = self._assembly_linear_max_iterations
+            report["gauge"] = "tree"
+            report["use_piola"] = False
+            report["element_size"] = float(
+                self._assembly_element_size
+                if self._assembly_element_size is not None
+                else case.assembly.element_size
+            )
         return result, report
 
     def close(self) -> None:

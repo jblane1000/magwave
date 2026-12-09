@@ -368,9 +368,28 @@ class Fem2dEngine:
 
     def validate(self, case: Case) -> list[Problem]:
         """Validate ``case`` against Tier 1 capabilities, materials and accuracy."""
+        problems: list[Problem] = []
+        if case.assembly is not None:
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_GEOMETRY,
+                    f"{case.name}: case defines a 3D multi-body assembly; "
+                    "Fem2dEngine models axisymmetric components only — use Tier 2 (--engine elmer)",
+                    "error",
+                )
+            )
+        if case.averages:
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_QUANTITY,
+                    f"{case.name}: case requests {len(case.averages)} surface average(s); "
+                    "Fem2dEngine solve() supports point probes only",
+                    "error",
+                )
+            )
         if case.frame.symmetry != "axisymmetric":
             value = case.frame.symmetry
-            return [
+            problems.append(
                 Problem(
                     E_NOT_AXISYMMETRIC,
                     f"{case.name}: case declares frame.symmetry={value!r}; "
@@ -378,8 +397,10 @@ class Fem2dEngine:
                     "Declare symmetry 'axisymmetric' or run --engine elmer for a fully 3D case.",
                     "error",
                 )
-            ]
-        problems: list[Problem] = []
+            )
+            return problems
+        if case.assembly is not None:
+            return problems
         temp_c = _effective_temperature_c(case)
 
         # 1. Components first.

@@ -7,6 +7,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from ...cases import AssemblyRegion
+
 CANONICAL_HEX_FACES: tuple[tuple[int, int, int, int], ...] = (
     (0, 1, 2, 3),
     (4, 5, 6, 7),
@@ -894,3 +896,329 @@ def node_at(
             f"(nearest node distance {best_dist:.3e} m > tol {tol:.3e} m)"
         )
     return best_idx
+
+
+def _dedupe_sorted_coords(coords: Sequence[float], tol: float = 1e-12) -> list[float]:
+    out: list[float] = []
+    for val in sorted(float(c) for c in coords):
+        if not out or abs(val - out[-1]) > tol:
+            out.append(val)
+    return out
+
+
+def _build_assembly_axis_lines(
+    lo: float,
+    hi: float,
+    box_faces: Sequence[float],
+    required: Sequence[float],
+    element_size: float,
+    *,
+    ratio: float = 2.0,
+    far_start_factor: float = 3.0,
+    far_cap: float = 0.15,
+    max_steps: int = 60,
+    tol: float = 1e-12,
+) -> list[float]:
+    """Build one sorted tensor-grid axis line list with near refinement and geometric far growth.
+
+    The near-window cell is ``element_size``. Outside the window the first far cell is
+    ``far_start_factor * element_size`` and each subsequent cell grows by ``ratio`` up to
+    ``far_cap`` metres, because a far-air cell carries only a decaying field and a 1.3x
+    growth from a millimetre cell would put tens of useless layers between the device and
+    the outer wall (measured: 285k elements in a 1.5 m box at 5 mm).
+    """
+    near_lo = min(box_faces)
+    near_hi = max(box_faces)
+
+    req_inside_outer = [float(c) for c in required if lo + tol < float(c) < hi - tol]
+    near_req = _dedupe_sorted_coords(
+        list(box_faces) + [c for c in req_inside_outer if near_lo - tol <= c <= near_hi + tol],
+        tol=tol,
+    )
+    if len(near_req) < 2:
+        raise RuntimeError("assembly axis near window requires at least two distinct coordinates")
+
+    inside: list[float] = [near_req[0]]
+    for a, b in zip(near_req, near_req[1:], strict=False):
+        gap = b - a
+        n_sub = max(1, math.ceil(gap / element_size))
+        for k in range(1, n_sub + 1):
+            inside.append(a + gap * k / n_sub)
+
+    dx0_left = inside[1] - inside[0]
+    left_lines: list[float] = []
+    cur = near_lo
+    step = min(dx0_left * far_start_factor, far_cap)
+    for _ in range(max_steps):
+        nxt = cur - step
+        if nxt <= lo + tol or (nxt - lo) < 0.25 * step:
+            break
+        left_lines.append(nxt)
+        cur = nxt
+        step = min(step * ratio, far_cap)
+    left_lines.append(lo)
+    left_lines.extend(c for c in req_inside_outer if lo + tol < c < near_lo - tol)
+
+    dx0_right = inside[-1] - inside[-2]
+    right_lines: list[float] = []
+    cur = near_hi
+    step = min(dx0_right * far_start_factor, far_cap)
+    for _ in range(max_steps):
+        nxt = cur + step
+        if nxt >= hi - tol or (hi - nxt) < 0.25 * step:
+            break
+        right_lines.append(nxt)
+        cur = nxt
+        step = min(step * ratio, far_cap)
+    right_lines.append(hi)
+    right_lines.extend(c for c in req_inside_outer if near_hi + tol < c < hi - tol)
+
+    lines = _dedupe_sorted_coords(left_lines + inside + right_lines, tol=tol)
+    if len(lines) < 2:
+        raise RuntimeError("assembly axis produced fewer than two grid lines")
+    for idx in range(len(lines) - 1):
+        if lines[idx + 1] <= lines[idx]:
+            raise RuntimeError(
+                f"degenerate grid interval on assembly axis at index {idx}: "
+                f"{lines[idx]!r} >= {lines[idx + 1]!r}"
+            )
+    return lines
+
+
+def write_assembly_mesh(
+    directory: Path | str,
+    *,
+    regions: Sequence[AssemblyRegion],
+    outer_box: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
+    element_size: float,
+    required_coords: tuple[Sequence[float], Sequence[float], Sequence[float]] = ((), (), ()),
+) -> dict[str, Any]:
+    """Write a deterministic all-hex tensor-grid Elmer mesh for axis-aligned regions."""
+    if not regions:
+        raise ValueError("regions must not be empty")
+    if (
+        isinstance(element_size, bool)
+        or not isinstance(element_size, int | float)
+        or not math.isfinite(float(element_size))
+        or float(element_size) <= 0.0
+    ):
+        raise ValueError(f"element_size must be positive and finite, got {element_size!r}")
+    h = float(element_size)
+    if len(outer_box) != 3:
+        raise ValueError(f"outer_box must have 3 axis pairs, got {outer_box!r}")
+    for axis_idx, (lo, hi) in enumerate(outer_box):
+        if not (math.isfinite(float(lo)) and math.isfinite(float(hi)) and float(hi) > float(lo)):
+            raise ValueError(f"outer_box[{axis_idx}] requires finite hi > lo, got {(lo, hi)!r}")
+    if len(required_coords) != 3:
+        raise ValueError("required_coords must be a 3-tuple of coordinate sequences")
+
+    out = Path(directory)
+    out.mkdir(parents=True, exist_ok=True)
+
+    box_faces: list[list[float]] = [[], [], []]
+    for region in regions:
+        for box in region.boxes:
+            box_faces[0].extend((float(box[0]), float(box[1])))
+            box_faces[1].extend((float(box[2]), float(box[3])))
+            box_faces[2].extend((float(box[4]), float(box[5])))
+
+    gx = _build_assembly_axis_lines(
+        float(outer_box[0][0]), float(outer_box[0][1]), box_faces[0], required_coords[0], h
+    )
+    gy = _build_assembly_axis_lines(
+        float(outer_box[1][0]), float(outer_box[1][1]), box_faces[1], required_coords[1], h
+    )
+    gz = _build_assembly_axis_lines(
+        float(outer_box[2][0]), float(outer_box[2][1]), box_faces[2], required_coords[2], h
+    )
+
+    nx = len(gx) - 1
+    ny = len(gy) - 1
+    nz = len(gz) - 1
+
+    dx = [gx[i + 1] - gx[i] for i in range(nx)]
+    dy = [gy[j + 1] - gy[j] for j in range(ny)]
+    dz = [gz[k + 1] - gz[k] for k in range(nz)]
+    cell_size_max = max(max(dx), max(dy), max(dz))
+
+    x_mid = [0.5 * (gx[i] + gx[i + 1]) for i in range(nx)]
+    y_mid = [0.5 * (gy[j] + gy[j + 1]) for j in range(ny)]
+    z_mid = [0.5 * (gz[k] + gz[k + 1]) for k in range(nz)]
+
+    # Classify cells by centre point: air = 1, declared regions = 2, 3, ...
+    # Iterating regions in reverse ensures the first declared region wins if any overlap existed.
+    body_grid = [[[1] * nz for _ in range(ny)] for _ in range(nx)]
+    for reg_idx in range(len(regions) - 1, -1, -1):
+        body_id = reg_idx + 2
+        region = regions[reg_idx]
+        for box in region.boxes:
+            x0, x1, y0, y1, z0, z1 = box
+            i_hits = [i for i, xm in enumerate(x_mid) if x0 <= xm <= x1]
+            j_hits = [j for j, ym in enumerate(y_mid) if y0 <= ym <= y1]
+            k_hits = [k for k, zm in enumerate(z_mid) if z0 <= zm <= z1]
+            for i in i_hits:
+                plane = body_grid[i]
+                for j in j_hits:
+                    row = plane[j]
+                    for k in k_hits:
+                        row[k] = body_id
+
+    def nid(i: int, j: int, k: int) -> int:
+        return i * (ny + 1) * (nz + 1) + j * (nz + 1) + k + 1
+
+    def element_id(i: int, j: int, k: int) -> int:
+        return i * ny * nz + j * nz + k + 1
+
+    coords: list[tuple[float, float, float]] = []
+    for i in range(nx + 1):
+        xv = gx[i]
+        for j in range(ny + 1):
+            yv = gy[j]
+            for k in range(nz + 1):
+                coords.append((xv, yv, gz[k]))
+
+    elements: list[tuple[int, ...]] = []
+    body_of: list[int] = []
+    region_elements: dict[str, int] = {region.name: 0 for region in regions}
+    region_volumes: dict[str, float] = {region.name: 0.0 for region in regions}
+    air_elements = 0
+
+    for i in range(nx):
+        dxi = dx[i]
+        for j in range(ny):
+            dxdy = dxi * dy[j]
+            for k in range(nz):
+                hx = (
+                    nid(i, j, k),
+                    nid(i + 1, j, k),
+                    nid(i + 1, j + 1, k),
+                    nid(i, j + 1, k),
+                    nid(i, j, k + 1),
+                    nid(i + 1, j, k + 1),
+                    nid(i + 1, j + 1, k + 1),
+                    nid(i, j + 1, k + 1),
+                )
+                elements.append(hx)
+                body_id = body_grid[i][j][k]
+                body_of.append(body_id)
+                if body_id == 1:
+                    air_elements += 1
+                else:
+                    reg_name = regions[body_id - 2].name
+                    region_elements[reg_name] += 1
+                    region_volumes[reg_name] += dxdy * dz[k]
+
+    for eid, hx in enumerate(elements, start=1):
+        vol = _hex_volume(coords, hx)
+        if vol <= 0.0:
+            raise RuntimeError(f"hex element #{eid} has non-positive volume {vol!r}")
+
+    # Face id 1: z-min, 2: z-max, 3: x-min, 4: x-max, 5: y-min, 6: y-max (matching write_box_mesh).
+    boundary: list[tuple[int, int, int, int, int, int]] = []
+    for i in range(nx):
+        for j in range(ny):
+            boundary.append(
+                (
+                    1,
+                    element_id(i, j, 0),
+                    nid(i, j, 0),
+                    nid(i + 1, j, 0),
+                    nid(i + 1, j + 1, 0),
+                    nid(i, j + 1, 0),
+                )
+            )
+    for i in range(nx):
+        for j in range(ny):
+            boundary.append(
+                (
+                    2,
+                    element_id(i, j, nz - 1),
+                    nid(i, j, nz),
+                    nid(i + 1, j, nz),
+                    nid(i + 1, j + 1, nz),
+                    nid(i, j + 1, nz),
+                )
+            )
+    for j in range(ny):
+        for k in range(nz):
+            boundary.append(
+                (
+                    3,
+                    element_id(0, j, k),
+                    nid(0, j + 1, k),
+                    nid(0, j, k),
+                    nid(0, j, k + 1),
+                    nid(0, j + 1, k + 1),
+                )
+            )
+    for j in range(ny):
+        for k in range(nz):
+            boundary.append(
+                (
+                    4,
+                    element_id(nx - 1, j, k),
+                    nid(nx, j, k),
+                    nid(nx, j + 1, k),
+                    nid(nx, j + 1, k + 1),
+                    nid(nx, j, k + 1),
+                )
+            )
+    for i in range(nx):
+        for k in range(nz):
+            boundary.append(
+                (
+                    5,
+                    element_id(i, 0, k),
+                    nid(i, 0, k),
+                    nid(i + 1, 0, k),
+                    nid(i + 1, 0, k + 1),
+                    nid(i, 0, k + 1),
+                )
+            )
+    for i in range(nx):
+        for k in range(nz):
+            boundary.append(
+                (
+                    6,
+                    element_id(i, ny - 1, k),
+                    nid(i + 1, ny, k),
+                    nid(i, ny, k),
+                    nid(i, ny, k + 1),
+                    nid(i + 1, ny, k + 1),
+                )
+            )
+
+    _assert_canonical_boundary(elements, boundary)
+
+    (out / "mesh.header").write_text(
+        f"{len(coords)} {len(elements)} {len(boundary)} \n"
+        f"2 \n404 {len(boundary)} \n808 {len(elements)} \n",
+        encoding="utf-8",
+    )
+    (out / "mesh.nodes").write_text(
+        "".join(f"{idx} -1 {x!r} {y!r} {z!r}\n" for idx, (x, y, z) in enumerate(coords, start=1)),
+        encoding="utf-8",
+    )
+    (out / "mesh.elements").write_text(
+        "".join(
+            f"{eid} {body} 808 " + " ".join(str(v) for v in hx) + "\n"
+            for eid, (hx, body) in enumerate(zip(elements, body_of, strict=True), start=1)
+        ),
+        encoding="utf-8",
+    )
+    (out / "mesh.boundary").write_text(
+        "".join(
+            f"{bid} 1 {parent} 0 404 {n1} {n2} {n3} {n4}\n"
+            for bid, parent, n1, n2, n3, n4 in boundary
+        ),
+        encoding="utf-8",
+    )
+    return {
+        "nodes": len(coords),
+        "elements": len(elements),
+        "boundary": len(boundary),
+        "region_elements": region_elements,
+        "region_volumes": region_volumes,
+        "air_elements": air_elements,
+        "cell_size_max": cell_size_max,
+    }

@@ -35,8 +35,10 @@ from .cases import (
     SUPPORTED_FRAME_AXES,
     SUPPORTED_LENGTH_UNITS,
     SYMMETRIES,
+    AssemblySpec,
     Case,
     CaseError,
+    SurfaceAverage,
     _expected_quantity_kind,
 )
 
@@ -51,7 +53,7 @@ _TOP_REQUIRED = (
     "units",
     "frame",
 )
-_TOP_OPTIONAL = ("tolerance", "manifest", "temperature_c", "mesh")
+_TOP_OPTIONAL = ("tolerance", "manifest", "temperature_c", "mesh", "assembly", "averages")
 
 _UNIT_FIELDS: tuple[tuple[str, Mapping[str, int]], ...] = (
     ("length", SUPPORTED_LENGTH_UNITS),
@@ -438,8 +440,12 @@ def _validate_components(data: Mapping[str, Any], errors: list[ValidationError])
     if isinstance(raw, str | bytes) or not isinstance(raw, Sequence):
         _add(errors, "case.components", "expected a list")
         return
-    if not raw:
+    has_assembly = data.get("assembly") is not None
+    if not raw and not has_assembly:
         _add(errors, "case.components", "at least one source is required")
+        return
+    if raw and has_assembly:
+        _add(errors, "case.components", "must be empty when case.assembly is set")
         return
     seen_names: set[str] = set()
     duplicate_reported = False
@@ -620,6 +626,37 @@ def _validate_mesh(data: Mapping[str, Any], errors: list[ValidationError]) -> No
         _check_positive_size(raw_mesh["element_size"], f"{where}.element_size", errors)
 
 
+def _validate_assembly(data: Mapping[str, Any], errors: list[ValidationError]) -> None:
+    raw_assembly = data.get("assembly")
+    if raw_assembly is None:
+        return
+    try:
+        AssemblySpec.from_dict(raw_assembly, "case.assembly")
+    except CaseError as exc:
+        path, sep, message = str(exc).partition(": ")
+        _add(errors, path if sep else "case.assembly", message if sep else str(exc))
+
+
+def _validate_averages(data: Mapping[str, Any], errors: list[ValidationError]) -> None:
+    raw_averages = data.get("averages")
+    if raw_averages is None:
+        return
+    if isinstance(raw_averages, str | bytes) or not isinstance(raw_averages, Sequence):
+        _add(errors, "case.averages", "expected a list")
+        return
+    seen: set[str] = set()
+    for idx, item in enumerate(raw_averages):
+        try:
+            avg = SurfaceAverage.from_dict(item, f"case.averages[{idx}]")
+        except CaseError as exc:
+            path, sep, message = str(exc).partition(": ")
+            _add(errors, path if sep else f"case.averages[{idx}]", message if sep else str(exc))
+        else:
+            if avg.name in seen:
+                _add(errors, "case.averages", f"duplicate average name {avg.name!r}")
+            seen.add(avg.name)
+
+
 def validate_case_data(data: Any) -> ValidationReport:
     """Validate an already-parsed JSON value against ``magwave.case/2``."""
     if not isinstance(data, Mapping):
@@ -690,6 +727,8 @@ def validate_case_data(data: Any) -> ValidationReport:
 
     _validate_manifest(data, errors, warnings)
     _validate_mesh(data, errors)
+    _validate_assembly(data, errors)
+    _validate_averages(data, errors)
 
     if not errors:
         # Parity safety net against Case.from_dict so validate never accepts a case Case.from_dict rejects.
