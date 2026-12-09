@@ -37,8 +37,8 @@ from magwave.engines.elmer.engine import (
     E_MESH_UNDER_RESOLVED,
     E_NOT_CONVERGED,
     _assembly_resolution_counts,
+    _surface_average_grid,
     _trilinear_sample,
-    _vectorized_node_indices,
 )
 from magwave.engines.elmer.mesh import _hex_volume, write_assembly_mesh
 from magwave.engines.elmer.runtime import nonlinear_convergence_from_log
@@ -375,21 +375,27 @@ def test_team20_graded_mesh_resolution_and_determinism(tmp_path: Path) -> None:
         assert (mesh_a / fname).read_bytes() == (mesh_b / fname).read_bytes()
 
 
-def test_team20_probes_on_nodes_averages_decoupled(tmp_path: Path) -> None:
-    """Probes land on exact mesh nodes while surface-average sample points are decoupled."""
+def test_team20_probes_and_averages_are_decoupled(tmp_path: Path) -> None:
+    """Probes and averages are interpolated, never forced onto the mesh as grid lines."""
     case = _with_graded_team20_sizes(_load_team20_case())
     eng = ElmerEngine(material_model="nonlinear")
     mesh_info, _sif, _kind = eng._prepare_assembly(case, tmp_path / "mesh")
 
     coords, _ = _read_mesh_nodes_and_elements(tmp_path / "mesh")
     points = np.asarray(coords, dtype=np.float64)
-    probe_indices = _vectorized_node_indices(points, [p.point for p in case.probes])
-    assert len(probe_indices) == len(case.probes)
+    # Probe points are not guaranteed nodes: forcing them shifted the field by 18 %.
+    for probe in case.probes:
+        nearest = float(np.min(np.linalg.norm(points - np.asarray(probe.point), axis=1)))
+        assert nearest > 1e-9
 
-    # pole_mean_Bz sits at z = 0.075, which is not forced into axis_lines["z"].
+    # Neither the pole-average plane nor its sample coordinates are forced into the grid.
     gz = np.asarray(mesh_info["axis_lines"]["z"], dtype=np.float64)
     pole_avg = next(a for a in case.averages if a.name == "pole_mean_Bz")
     assert float(np.min(np.abs(gz - pole_avg.at))) > 1e-4
+    gx = np.asarray(mesh_info["axis_lines"]["x"], dtype=np.float64)
+    u_vals, _v, _ = _surface_average_grid(pole_avg)
+    for u in u_vals:
+        assert float(np.min(np.abs(gx - u))) > 1e-9
 
 
 def test_team20_trilinear_sample_reproduces_affine_field() -> None:

@@ -1265,11 +1265,11 @@ class ElmerEngine:
         )
         assert elem_size is not None
 
-        req_coords: list[list[float]] = [
-            [float(p.point[0]) for p in case.probes],
-            [float(p.point[1]) for p in case.probes],
-            [float(p.point[2]) for p in case.probes],
-        ]
+        # Probes are interpolated, not forced as grid lines: forcing two probe points into
+        # the tensor grid added x=0/y=0 planes and shifted the sampled pole mean from
+        # -1.745 T to -1.413 T on an otherwise identical deck. The mesh is now independent
+        # of where the case chooses to sample.
+        req_coords: tuple[tuple[float, ...], ...] = ((), (), ())
 
         mesh_info = write_assembly_mesh(
             mesh_dir,
@@ -1514,17 +1514,9 @@ class ElmerEngine:
         samples: list[Sample] = []
         probe_reports: list[dict[str, Any]] = []
         if case.assembly is not None:
-            try:
-                probe_indices = _vectorized_node_indices(
-                    points, [probe.point for probe in case.probes]
-                )
-            except RuntimeError as exc:
-                raise EngineError(
-                    ENGINE_ID,
-                    [Problem(E_PROBE_OFF_MESH, str(exc), "error")],
-                ) from exc
-            for probe, idx in zip(case.probes, probe_indices, strict=True):
-                vec = (float(b_nodal[idx, 0]), float(b_nodal[idx, 1]), float(b_nodal[idx, 2]))
+            for probe in case.probes:
+                vec_arr = _trilinear_sample(mesh_info["axis_lines"], b_nodal, probe.point)
+                vec = (float(vec_arr[0]), float(vec_arr[1]), float(vec_arr[2]))
                 samples.append(
                     Sample(
                         point=probe.point,
