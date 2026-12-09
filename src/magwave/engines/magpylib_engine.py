@@ -125,6 +125,24 @@ class MagpylibEngine:
     def validate(self, case: Case) -> list[Problem]:
         """Return every reason this engine cannot model ``case`` (``[]`` if it can)."""
         problems: list[Problem] = []
+        if case.assembly is not None:
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_SOURCE_TYPE,
+                    f"{case.name}: case defines a 3D multi-body assembly; Tier 0 (magpylib) "
+                    "does not support assembly cases — use Tier 2 (--engine elmer)",
+                    "error",
+                )
+            )
+        if case.averages:
+            problems.append(
+                Problem(
+                    E_UNSUPPORTED_QUANTITY,
+                    f"{case.name}: case requests {len(case.averages)} surface average(s); "
+                    "Tier 0 (magpylib) supports point probes only",
+                    "error",
+                )
+            )
         for index, component in enumerate(case.components):
             label = _label(component, index)
             if isinstance(component, Dipole | UniformField | Permeable):

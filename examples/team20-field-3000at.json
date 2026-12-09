@@ -1,0 +1,276 @@
+{
+  "assembly": {
+    "element_size": 0.012,
+    "outer_box": [
+      [
+        -0.25,
+        0.25
+      ],
+      [
+        -0.25,
+        0.25
+      ],
+      [
+        -0.25,
+        0.25
+      ]
+    ],
+    "regions": [
+      {
+        "boxes": [
+          [
+            -0.0125,
+            0.0125,
+            -0.005,
+            0.005,
+            0.0266,
+            0.125
+          ]
+        ],
+        "element_size": [
+          0.003,
+          0.0025,
+          0.006
+        ],
+        "material": "steel-team20",
+        "name": "pole",
+        "role": "steel"
+      },
+      {
+        "boxes": [
+          [
+            -0.0635,
+            0.0635,
+            -0.0125,
+            0.0125,
+            0.0,
+            0.025
+          ],
+          [
+            -0.0635,
+            0.0635,
+            -0.0125,
+            0.0125,
+            0.125,
+            0.15
+          ],
+          [
+            0.0385,
+            0.0635,
+            -0.0125,
+            0.0125,
+            0.025,
+            0.125
+          ],
+          [
+            -0.0635,
+            -0.0385,
+            -0.0125,
+            0.0125,
+            0.025,
+            0.125
+          ]
+        ],
+        "element_size": [
+          0.005,
+          0.005,
+          0.005
+        ],
+        "material": "steel-team20",
+        "name": "yoke",
+        "role": "steel"
+      },
+      {
+        "boxes": [
+          [
+            -0.0375,
+            0.0375,
+            0.0195,
+            0.0375,
+            0.0267,
+            0.1233
+          ]
+        ],
+        "current_density": [
+          1725327.812284334,
+          0.0,
+          0.0
+        ],
+        "element_size": [
+          0.004,
+          0.004,
+          0.004
+        ],
+        "name": "coil_py",
+        "role": "coil"
+      },
+      {
+        "boxes": [
+          [
+            -0.0375,
+            0.0375,
+            -0.0375,
+            -0.0195,
+            0.0267,
+            0.1233
+          ]
+        ],
+        "current_density": [
+          -1725327.812284334,
+          0.0,
+          0.0
+        ],
+        "element_size": [
+          0.004,
+          0.004,
+          0.004
+        ],
+        "name": "coil_my",
+        "role": "coil"
+      },
+      {
+        "boxes": [
+          [
+            0.0195,
+            0.0375,
+            -0.0195,
+            0.0195,
+            0.0267,
+            0.1233
+          ]
+        ],
+        "current_density": [
+          0.0,
+          -1725327.812284334,
+          0.0
+        ],
+        "element_size": [
+          0.004,
+          0.004,
+          0.004
+        ],
+        "name": "coil_px",
+        "role": "coil"
+      },
+      {
+        "boxes": [
+          [
+            -0.0375,
+            -0.0195,
+            -0.0195,
+            0.0195,
+            0.0267,
+            0.1233
+          ]
+        ],
+        "current_density": [
+          0.0,
+          1725327.812284334,
+          0.0
+        ],
+        "element_size": [
+          0.004,
+          0.004,
+          0.004
+        ],
+        "name": "coil_mx",
+        "role": "coil"
+      }
+    ]
+  },
+  "averages": [
+    {
+      "at": 0.075,
+      "axis": "z",
+      "component": "z",
+      "extent": [
+        [
+          -0.0125,
+          0.0125
+        ],
+        [
+          -0.005,
+          0.005
+        ]
+      ],
+      "name": "pole_mean_Bz",
+      "quantity": "B",
+      "samples": [
+        9,
+        5
+      ]
+    },
+    {
+      "at": 0.075,
+      "axis": "z",
+      "component": "z",
+      "extent": [
+        [
+          0.0385,
+          0.0635
+        ],
+        [
+          -0.0125,
+          0.0125
+        ]
+      ],
+      "name": "yoke_mean_Bz",
+      "quantity": "B",
+      "samples": [
+        9,
+        9
+      ]
+    }
+  ],
+  "components": [],
+  "description": "Compumag TEAM Problem 20 3D nonlinear static pot-magnet field at 3000 AT (centre pole, four-plate steel yoke, rectangular-ring coil, 1.5 m air box)",
+  "expected": [
+    {
+      "check": "team20_pole_mean_Bz",
+      "quantity": "Bz",
+      "source": "Nakata et al. (1993) measured mean pole Bz -1.75 T, quoted by the EMWorks TEAM 20 note; tolerance is the LS-DYNA Verification Manual 2025 R1 case VM-LSDYNA-EMAG-008 envelope of 4.5 % (docs/research/validation-sources.md)",
+      "tolerance": 0.045,
+      "unit": "T",
+      "value": -1.75
+    }
+  ],
+  "frame": {
+    "axis": "z",
+    "symmetry": "none"
+  },
+  "name": "team20_field_3000at",
+  "probes": [
+    {
+      "component": "z",
+      "point": [
+        0.0,
+        0.0,
+        0.02575
+      ],
+      "quantity": "B"
+    },
+    {
+      "component": "z",
+      "point": [
+        0.0125,
+        0.005,
+        0.02575
+      ],
+      "quantity": "B"
+    }
+  ],
+  "schema": "magwave.case/2",
+  "sources": [
+    "Compumag TEAM Problem 20 statement (problem20.pdf)",
+    "T. Nakata et al. (1993), Proc. TEAM Workshop pp. 73-79; EMWorks TEAM 20 note",
+    "LS-DYNA Verification Manual 2025 R1 case VM-LSDYNA-EMAG-008 (4.5 % envelope)",
+    "docs/research/validation-sources.md"
+  ],
+  "tolerance": 0.045,
+  "units": {
+    "current": "A",
+    "field": "T",
+    "force": "N",
+    "length": "m"
+  }
+}
