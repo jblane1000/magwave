@@ -1,0 +1,62 @@
+name: team20-solve
+
+# The TEAM 20 field gate runs a real 3D electromagnetic solve (~4 minutes plus an image pull),
+# so it lives in its own workflow with a path filter rather than firing on every push. It runs
+# only when a change can move the answer: the Elmer engine, the case schema, materials, the
+# shipped case, the tests that gate it, or this workflow. A README typo no longer buys a solve.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/magwave/engines/elmer/**"
+      - "src/magwave/engines/base.py"
+      - "src/magwave/cases.py"
+      - "src/magwave/materials/**"
+      - "examples/team20*.json"
+      - "tests/test_elmer_team20.py"
+      - "tests/conftest.py"
+      - "pyproject.toml"
+      - ".github/workflows/team20-solve.yml"
+  pull_request:
+    paths:
+      - "src/magwave/engines/elmer/**"
+      - "src/magwave/engines/base.py"
+      - "src/magwave/cases.py"
+      - "src/magwave/materials/**"
+      - "examples/team20*.json"
+      - "tests/test_elmer_team20.py"
+      - "tests/conftest.py"
+      - "pyproject.toml"
+      - ".github/workflows/team20-solve.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: team20-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  solve:
+    name: team20 solve (3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Pull pinned Elmer image
+        run: docker pull scimulate/elmer:latest
+      - name: TEAM 20 field, refinement, convergence and averaging gates
+        # Wall time is the discriminant: a skipped solve goes green in seconds, while a real
+        # converged 3D field solve takes minutes. The echo makes that visible in the log.
+        env:
+          MAGWAVE_TEAM20_SOLVE: "1"
+        run: |
+          start=$(date +%s)
+          pytest -q -k team20 --junit-xml=/tmp/team20.xml
+          echo "team20 solve wall time: $(( $(date +%s) - start )) s"
