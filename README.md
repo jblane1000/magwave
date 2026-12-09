@@ -174,6 +174,14 @@ pytest -q
 ruff check . && ruff format --check .
 ```
 
+The tier-2 field gate is a real solve and is not part of the default suite: it is gated behind an env
+var, and CI runs it as a separate path-filtered workflow (`team20-solve`) only when a change can move the
+answer. Run it yourself with:
+
+```bash
+MAGWAVE_TEAM20_SOLVE=1 pytest -q -k team20
+```
+
 The GUI and CAD extras are optional and heavier (`[step]` pulls `cadquery-ocp`/VTK at ~1.2 GB installed; `[mesh]` pulls `trimesh` at ~15 MB):
 
 ```bash
