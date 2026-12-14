@@ -20,6 +20,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Numeric FAIL surface for `check_cuboid_div_zero` (`tools/analytic_identities.py`, `tests/test_analytic_identities_mutations.py`)**: `check_cuboid_div_zero` now reports a numeric `FAIL` naming the `div B` identity, measured residual, and tolerance (with a separate unresolvable-noise-floor `FAIL` when residuals pass but the 10x floor check does not) instead of raising `AssertionError` on a flipped-sign cuboid field, backed by negative mutation tests in `tests/test_analytic_identities_mutations.py`.
+
 ## [0.1.1] - 2026-12-01
 
 ### Added
