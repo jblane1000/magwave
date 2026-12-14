@@ -364,14 +364,12 @@ def check_cuboid_div_zero() -> CheckResult:
             if not mag_ok or not order_ok:
                 failures.append((mag, probe, meas_mag.residual, meas_order.order))
 
-    assert 10.0 * worst_noise_floor <= CUBOID_MAG_TOL, (
-        f"cuboid_div_zero magnitude bound ({CUBOID_MAG_TOL:.3e}) is no longer resolvable "
-        f"(must be >= 10x measured noise floor {worst_noise_floor:.3e} at "
-        f"h={CUBOID_H_NOISE:.0e} m); the step size or tolerance must be re-argued"
-    )
+    magnitude_ok = worst_residual <= CUBOID_MAG_TOL  # the residual decides first
+    noise_resolvable = 10.0 * worst_noise_floor <= CUBOID_MAG_TOL  # only consulted if magnitude_ok
+    passed = not failures and noise_resolvable
 
     order_desc = f"min_order={min_order:.3f}" if min_order is not None else "all at roundoff"
-    cmp_op = "<=" if worst_residual <= CUBOID_MAG_TOL else ">"
+    cmp_op = "<=" if magnitude_ok else ">"
     detail = (
         f"15 cases (3 M x 5 probes); "
         f"mag_res={worst_residual:.3e} {cmp_op} {CUBOID_MAG_TOL:.3e} at h={CUBOID_H:.0e} m; "
@@ -381,16 +379,28 @@ def check_cuboid_div_zero() -> CheckResult:
     if roundoff_count:
         detail = f"{detail}, {roundoff_count} at roundoff"
     if failures:
-        worst_fail = min(failures, key=lambda item: item[3] if not math.isnan(item[3]) else 99.0)
-        f_mag, f_probe, f_res, f_ord = worst_fail
+        f_mag, f_probe, _, _ = max(failures, key=lambda item: item[2])
         detail = (
-            f"{detail}; {len(failures)}/15 failed order>={FD_ORDER_MIN:.1f} "
-            f"(worst M={f_mag} at {f_probe}: res={f_res:.3e}, order={f_ord:.3f})"
+            f"{detail}; FAIL: div B residual {worst_residual:.3e} vs tol {CUBOID_MAG_TOL:.3e} "
+            f"(worst of {len(failures)}/15 cases: M={f_mag} at {f_probe})"
+        )
+        order_failures = [
+            item for item in failures if not math.isnan(item[3]) and item[3] < FD_ORDER_MIN
+        ]
+        if order_failures:
+            worst_order = min(item[3] for item in order_failures)
+            detail = f"{detail}; order {worst_order:.3f} < {FD_ORDER_MIN:.1f}"
+    elif not noise_resolvable:
+        detail = (
+            f"{detail}; FAIL: div B residual {worst_residual:.3e} vs tol {CUBOID_MAG_TOL:.3e}, "
+            f"but magnitude bound is no longer resolvable (must be >= 10x measured noise floor "
+            f"{worst_noise_floor:.3e} at h={CUBOID_H_NOISE:.0e} m; the step size or tolerance "
+            f"must be re-argued)"
         )
 
     return CheckResult(
         name="cuboid_div_zero",
-        passed=not failures,
+        passed=passed,
         measured=worst_residual,
         tolerance=CUBOID_MAG_TOL,
         tolerance_basis=(
