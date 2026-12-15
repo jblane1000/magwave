@@ -40,6 +40,7 @@ from magwave.engines.elmer.engine import (
     _surface_average_grid,
     _trilinear_sample,
 )
+from magwave.engines.elmer.force import pole_force_box
 from magwave.engines.elmer.mesh import _hex_volume, write_assembly_mesh
 from magwave.engines.elmer.runtime import nonlinear_convergence_from_log
 from magwave.engines.magpylib_engine import (
@@ -66,6 +67,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TEAM20_CASE_PATH = ROOT / "examples" / "team20-field-3000at.json"
 TEAM20_AT = 3000.0
 TEAM20_MEASURED_POLE_BZ = -1.75
+TEAM20_MEASURED_FZ = 54.4
 TEAM20_COIL_AREA = 0.018 * 0.0966
 TEAM20_ANALYTIC_STEEL_VOL = (
     (0.025 * 0.010 * 0.0984)  # pole: 25 x 10 x 98.4 mm
@@ -758,6 +760,55 @@ def test_team20_linear_material_drive_scales() -> None:
         assert v2 == 2.0 * v1
 
 
+def _team20_engine() -> ElmerEngine:
+    return ElmerEngine(
+        material_model="nonlinear",
+        solve_timeout_s=1800,
+        assembly_linear_tolerance=1.0e-3,
+        assembly_linear_max_iterations=4000,
+        max_iterations=40,
+        nonlinear_tolerance=1.0e-5,
+    )
+
+
+def _with_scaled_coil_at(case: Case, at: float) -> Case:
+    assert case.assembly is not None
+    scale = at / TEAM20_AT
+    scaled_regions = tuple(
+        replace(
+            reg,
+            current_density=(
+                scale * reg.current_density[0],
+                scale * reg.current_density[1],
+                scale * reg.current_density[2],
+            ),
+        )
+        if reg.role == "coil" and reg.current_density is not None
+        else reg
+        for reg in case.assembly.regions
+    )
+    return replace(case, assembly=replace(case.assembly, regions=scaled_regions))
+
+
+def _with_scaled_pole_size(case: Case, factor: float) -> Case:
+    assert case.assembly is not None
+    scaled_regions = []
+    for reg in case.assembly.regions:
+        if reg.name == "pole" and reg.element_size is not None:
+            if isinstance(reg.element_size, tuple):
+                es: float | tuple[float, float, float] = (
+                    reg.element_size[0] * factor,
+                    reg.element_size[1] * factor,
+                    reg.element_size[2] * factor,
+                )
+            else:
+                es = float(reg.element_size) * factor
+            scaled_regions.append(replace(reg, element_size=es))
+        else:
+            scaled_regions.append(reg)
+    return replace(case, assembly=replace(case.assembly, regions=tuple(scaled_regions)))
+
+
 @pytest.fixture(scope="module")
 def team20_solves() -> dict[str, tuple[Case, Any, dict[str, Any]]]:
     """Run the TEAM 20 nonlinear solve at the shipped element size (12 mm) in Docker.
@@ -774,15 +825,8 @@ def team20_solves() -> dict[str, tuple[Case, Any, dict[str, Any]]]:
     _require_elmer_image()
     case = _load_team20_case()
     assert case.assembly is not None
-    eng = ElmerEngine(
-        material_model="nonlinear",
-        solve_timeout_s=1800,
-        assembly_linear_tolerance=1.0e-3,
-        assembly_linear_max_iterations=4000,
-        max_iterations=40,
-        nonlinear_tolerance=1.0e-5,
-    )
-    res, rep = eng.solve_with_report(case)
+    eng = _team20_engine()
+    res, rep = eng.solve_with_report(case, force_box=pole_force_box(case.assembly))
     print(
         f"\nTEAM 20 solve [graded mesh]: "
         f"nodes={rep['nodes']} elems={rep['elements']} wall={rep['wall_time_s']:.2f}s "
@@ -791,6 +835,32 @@ def team20_solves() -> dict[str, tuple[Case, Any, dict[str, Any]]]:
         f"gap_cells={rep['gap_cells']} solver={rep['solver']!r}"
     )
     return {"fine": (case, res, rep)}
+
+
+@pytest.fixture(scope="module")
+def team20_force_sweep_solves(
+    team20_solves: dict[str, tuple[Case, Any, dict[str, Any]]],
+) -> dict[float, tuple[Case, Any, dict[str, Any]]]:
+    """Solve TEAM 20 at 1000, 4500, and 5000 AT (reusing 3000 AT from ``team20_solves``)."""
+    if os.environ.get(_SOLVE_ENV) != "1":
+        pytest.skip(_SOLVE_REASON)
+    if shutil.which("docker") is None:
+        pytest.skip("docker binary not found on PATH")
+    _require_elmer_image()
+    base_case = _load_team20_case()
+    eng = _team20_engine()
+    solves: dict[float, tuple[Case, Any, dict[str, Any]]] = {
+        3000.0: team20_solves["fine"],
+    }
+    for at in (1000.0, 4500.0, 5000.0):
+        scaled_case = _with_scaled_coil_at(base_case, at)
+        assert scaled_case.assembly is not None
+        res, rep = eng.solve_with_report(
+            scaled_case,
+            force_box=pole_force_box(scaled_case.assembly),
+        )
+        solves[at] = (scaled_case, res, rep)
+    return solves
 
 
 def _avg_entry(rep: dict[str, Any], name: str) -> dict[str, Any]:
@@ -923,3 +993,158 @@ def test_team20_sampled_average_convergence(
         )
         assert entry["rel_delta"] is not None
         assert entry["rel_delta"] <= 0.005
+
+
+def test_team20_force_regression_field_gate_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opt-in force_box leaves every field sample, average, probe and volume unchanged."""
+    graded_case = _with_graded_team20_sizes(_load_team20_case())
+    assert graded_case.assembly is not None
+    eng = ElmerEngine(material_model="nonlinear", nonlinear_tolerance=1e-6)
+
+    monkeypatch.setattr("magwave.engines.elmer.engine.ensure_docker_image", lambda *_a, **_k: None)
+    monkeypatch.setattr("magwave.engines.elmer.engine.image_digest", lambda *_a, **_k: "sha256:0")
+
+    def _fake_solve(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        workdir = Path(cmd[cmd.index("-v") + 1].split(":", 1)[0])
+        coords, _ = _read_mesh_nodes_and_elements(workdir / "mesh")
+        pts = np.asarray(coords, dtype=np.float64)
+        b_nodal = np.zeros_like(pts)
+        b_nodal[:, 0] = 0.1 * pts[:, 0]
+        b_nodal[:, 2] = -1.75 + 0.5 * pts[:, 0] + 0.3 * pts[:, 2]
+        _write_test_vtu(workdir / "result.vtu", pts, b_nodal)
+        (workdir / "solve.log").write_text(
+            "\n".join(
+                [
+                    "MAIN: Version: 9.0 (Rev: unknown, Compiled: 2024-04-12)",
+                    "ComputeChange: NS (ITER=1) (NRM,RELC): ( 0.10000000E+01  0.50000000E+00 ) :: mgdyn",
+                    "ComputeChange: NS (ITER=2) (NRM,RELC): ( 0.10000000E+01  0.50000000E-06 ) :: mgdyn",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="SOLVED\n", stderr="")
+
+    monkeypatch.setattr("magwave.engines.elmer.engine.subprocess.run", _fake_solve)
+
+    res_without, rep_without = eng.solve_with_report(graded_case)
+    res_with, rep_with = eng.solve_with_report(
+        graded_case,
+        force_box=pole_force_box(graded_case.assembly),
+    )
+
+    assert "force" not in rep_without
+    assert "force" in rep_with
+    assert set(rep_without) == set(rep_with) - {"force"}
+    assert res_without.samples == res_with.samples
+    assert rep_without["averages"] == rep_with["averages"]
+    assert rep_without["probes"] == rep_with["probes"]
+    assert rep_without["region_volumes"] == rep_with["region_volumes"]
+    assert math.isfinite(rep_with["force"]["force_z"])
+    assert len(rep_with["force"]["faces"]) == 6
+
+
+@_SOLVE_GATE
+def test_team20_force_gate_at_3000at(
+    team20_solves: dict[str, tuple[Case, Any, dict[str, Any]]],
+) -> None:
+    """Gate 2: |Fz| at 3000 AT is within 5 % of the measured 54.4 N reference."""
+    _case, _res, rep = team20_solves["fine"]
+    assert rep["converged"] is True
+    force_rep = rep["force"]
+    fz = float(force_rep["force_z"])
+    assert math.isfinite(fz)
+    assert abs(fz) > 0.0
+
+    signed_err = fz - TEAM20_MEASURED_FZ
+    abs_err = abs(abs(fz) - TEAM20_MEASURED_FZ)
+    rel_err = abs_err / TEAM20_MEASURED_FZ
+    print(
+        f"\nFORCE GATE (3000 AT): measured_ref={TEAM20_MEASURED_FZ:.2f} N "
+        f"(measured reference is quoted as a magnitude), signed_Fz={fz:+.6f} N, "
+        f"signed_err={signed_err:+.6f} N, abs_err={abs_err:.6f} N, rel_err={rel_err:.4%}"
+    )
+    print(
+        f"  provenance: nodes={rep['nodes']} elements={rep['elements']} "
+        f"element_size={rep['element_size']} iterations={rep['iterations']} "
+        f"final_relative_residual={rep['final_relative_residual']:.3e} "
+        f"converged={rep['converged']} image_digest={rep['image_digest']}"
+    )
+    print(
+        f"  mu_model={force_rep['mu_model']!r} quadrature_rel_delta={force_rep['quadrature_rel_delta']:.4%}"
+    )
+    for face in force_rep["faces"]:
+        fx, fy, fz_face = face["force_n"]
+        print(
+            f"    face={face['name']:5s} in_steel={face['in_steel']!s:5s} "
+            f"area={face['area']:.6e} m2 F=({fx:+.4f}, {fy:+.4f}, {fz_face:+.4f}) N"
+        )
+    assert rel_err <= 0.05
+
+
+@_SOLVE_GATE
+def test_team20_force_sweep_1000_3000_4500_5000at(
+    team20_force_sweep_solves: dict[float, tuple[Case, Any, dict[str, Any]]],
+) -> None:
+    """Four-current force sweep (1000, 3000, 4500, 5000 AT); report table and monotonicity."""
+    print("\nTEAM 20 FORCE SWEEP:")
+    print(
+        "  AT | Fz (N) | abs(Fz)/AT (N/kAT) | converged | iterations | final residual | wall time"
+    )
+    abs_forces: list[float] = []
+    for at in (1000.0, 3000.0, 4500.0, 5000.0):
+        _case, _res, rep = team20_force_sweep_solves[at]
+        fz = float(rep["force"]["force_z"])
+        abs_fz = abs(fz)
+        abs_forces.append(abs_fz)
+        fz_per_kat = abs_fz / (at / 1000.0)
+        print(
+            f"  {at:4.0f} | {fz:+9.4f} | {fz_per_kat:10.4f} | "
+            f"{rep['converged']!s:9s} | {rep['iterations']:10d} | "
+            f"{rep['final_relative_residual']:14.3e} | {rep['wall_time_s']:7.2f}s"
+        )
+        assert rep["converged"] is True
+        assert math.isfinite(fz)
+
+    monotone = all(a < b for a, b in zip(abs_forces, abs_forces[1:], strict=False))
+    if monotone:
+        print("  monotonicity: |Fz| is strictly increasing across 1000..5000 AT")
+    else:
+        print(f"  monotonicity: |Fz| is NOT strictly increasing across 1000..5000 AT: {abs_forces}")
+
+
+@_SOLVE_GATE
+def test_team20_force_refinement(
+    team20_solves: dict[str, tuple[Case, Any, dict[str, Any]]],
+) -> None:
+    """Two-mesh pole-only sensitivity bound at 3000 AT (shipped vs 0.75x pole element_size)."""
+    if os.environ.get(_SOLVE_ENV) != "1":
+        pytest.skip(_SOLVE_REASON)
+    if shutil.which("docker") is None:
+        pytest.skip("docker binary not found on PATH")
+    _require_elmer_image()
+
+    shipped_case, _res_shipped, rep_shipped = team20_solves["fine"]
+    refined_case = _with_scaled_pole_size(shipped_case, 0.75)
+    assert refined_case.assembly is not None
+    eng = _team20_engine()
+    _res_refined, rep_refined = eng.solve_with_report(
+        refined_case,
+        force_box=pole_force_box(refined_case.assembly),
+    )
+
+    assert rep_shipped["converged"] is True
+    assert rep_refined["converged"] is True
+
+    fz_shipped = float(rep_shipped["force"]["force_z"])
+    fz_refined = float(rep_refined["force"]["force_z"])
+    rel_change = abs(fz_refined - fz_shipped) / abs(fz_refined)
+    print(
+        f"\nTEAM 20 POLE REFINEMENT (local refinement of the pole only; sensitivity bound, "
+        f"not a Richardson estimate, because a global refinement is blocked by the "
+        f"tree-gauge/MUMPS limit recorded in ADR 0018 §R3): "
+        f"shipped(hexes={rep_shipped['elements']}, Fz={fz_shipped:+.6f} N) vs "
+        f"pole_0.75x(hexes={rep_refined['elements']}, Fz={fz_refined:+.6f} N), "
+        f"rel_change={rel_change:.4%}"
+    )

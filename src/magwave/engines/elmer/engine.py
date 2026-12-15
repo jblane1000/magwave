@@ -1351,8 +1351,17 @@ class ElmerEngine:
         result, _ = self.solve_with_report(case)
         return result
 
-    def solve_with_report(self, case: Case) -> tuple[Result, dict[str, Any]]:
+    def solve_with_report(
+        self,
+        case: Case,
+        *,
+        force_box: tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
+        | None = None,
+        force_samples: tuple[int, int] = (9, 5),
+    ) -> tuple[Result, dict[str, Any]]:
         """Solve ``case`` and return ``(Result, report_dict)``."""
+        if force_box is not None and case.assembly is None:
+            raise ValueError(f"{case.name}: force_box requires a case.assembly specification")
         warnings = raise_on_errors(ENGINE_ID, self.validate(case))
 
         try:
@@ -1710,6 +1719,38 @@ class ElmerEngine:
                 if self._assembly_element_size is not None
                 else case.assembly.element_size
             )
+            if force_box is not None:
+                from .force import box_force, steel_mu_lookup
+
+                force_rep = box_force(
+                    mesh_info["axis_lines"],
+                    b_nodal,
+                    force_box,
+                    samples=force_samples,
+                    mu_at=steel_mu_lookup(case.assembly),
+                    refine=True,
+                )
+                report["force"] = {
+                    "force_n": list(force_rep.force_n),
+                    "force_z": float(force_rep.force_z),
+                    "faces": [
+                        {
+                            "name": face.name,
+                            "normal": list(face.normal),
+                            "area": float(face.area),
+                            "samples": list(face.samples),
+                            "force_n": list(face.force_n),
+                            "in_steel": bool(face.in_steel),
+                        }
+                        for face in force_rep.faces
+                    ],
+                    "box": [list(pair) for pair in force_rep.box],
+                    "samples": list(force_rep.samples),
+                    "samples_refined": list(force_rep.samples_refined),
+                    "force_refined_z": float(force_rep.force_refined_n[2]),
+                    "quadrature_rel_delta": float(force_rep.quadrature_rel_delta),
+                    "mu_model": force_rep.mu_model,
+                }
         return result, report
 
     def close(self) -> None:
