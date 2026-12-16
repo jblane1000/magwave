@@ -4,10 +4,16 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-16
+
+Tier 2 lands: 3D magnetostatics through the Elmer engine adapter, closing milestone M7. Tier 0 and
+Tier 1 are unchanged and remain the default where they apply. Two measured limits ship with it, and
+both are stated under Notes below rather than in a footnote.
 
 ### Added
 
+- **Tier 2 TEAM 20 field model (`--engine elmer`, assembly cases, ADR 0018)**: added the TEAM 20 magnet geometry with its axis-aligned multi-body assembly mesher, the four-rectangle rectangular-ring coil drive (integrating `J` over each arm's cross-section recovers `3000 AT` within `0.1 %`), nonlinear `steel-team20` steel on the centre pole and the yoke, and sampled uniform-grid means of `Bz` over the pole and yoke volumes. At 3000 AT the mean pole field reads `-1.744406 T` against the measured `-1.75 T`, which is `0.3196 %` on the `4.5 %` field gate (`tests/test_elmer_team20.py::test_team20_field_gate1`). That `0.32 %` belongs to the shipped mesh, not to the model: see the mesh-sensitivity note under `[0.2.0]` Notes.
+- **Tier 2 TEAM 20 force via Maxwell stress (`pole_force_box`, `magwave.engines.elmer.force`, ADR 0019)**: added a six-face closed integration surface around the centre pole, sampled trilinearly from the solved field, reporting the total `Fz` with a per-face breakdown and `quadrature_rel_delta`, the change under fourfold finer face sampling, and wired it to `ElmerEngine.solve_with_report(force_box=...)` while leaving field samples, averages and probes unchanged. The force gate ships **open**: `|Fz| = 77.2215 N` at 3000 AT against the measured `54.4 N`, `41.95 %` high on a `5 %` gate, pinned as a strict `xfail` that turns into a CI failure if the number ever passes.
 - **Analytic identity self-consistency gate (`tools/analytic_identities.py`, `tests/test_analytic_identities.py`, CI `Analytic identities (B4-prep)`)**: added a standalone stdlib + NumPy checker verifying Maxwell identities (`div B = 0`, `curl B = 0` for `dipole_B`, `div B = 0` across all three magnetisation axes and interior/exterior probes for `cuboid_B`) and closed-form limits (`thick_solenoid_Bz` to `thin_solenoid_Bz`, `cylinder_Bz_axis` to `loop_B`, and `cylinder_B` to `cylinder_Bz_axis` as `rho -> 0`) using two-part step-derived truncation tolerances `100*(h/2/L)^2` and observed convergence orders, with anti-vacuity pytest coverage and a dedicated CI step while leaving everything under `src/` untouched.
 - **Optional `frame.symmetry` case declaration (`magwave.cases`, `magwave.validate`, `Fem2dEngine`)**: added `SYMMETRIES = ("axisymmetric", "none")` and `FrameSpec.symmetry` (omitted from `to_dict()` when `"axisymmetric"` so existing cases and benchmarks round-trip unchanged); `Fem2dEngine.validate()` refuses `symmetry != "axisymmetric"` with `E_NOT_AXISYMMETRIC`.
 - **Tier 2 Elmer 3D adapter plumbing (`magwave.engines.elmer`, `--engine elmer`, ADR 0014)**: added Docker subprocess runtime helpers (shared with `tools/elmer_permeable.py`), deterministic pure-Python box and all-hex O-grid mesh writers with canonical boundary faces, 3D `WhitneyAVSolver` + Lagrange-gauge SIF builders, appended-binary VTU vector reader, pinned `ElmerSolver <version>; image <ref>@<digest>` provenance, and CLI wiring for `run` (including `--dry-run`) and `solve` while refusing `--element-size`, `--max-iterations`, `--grid`, `--points`, and `--format`.
@@ -23,6 +29,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - **Numeric FAIL surface for `check_cuboid_div_zero` (`tools/analytic_identities.py`, `tests/test_analytic_identities_mutations.py`)**: `check_cuboid_div_zero` now reports a numeric `FAIL` naming the `div B` identity, measured residual, and tolerance (with a separate unresolvable-noise-floor `FAIL` when residuals pass but the 10x floor check does not) instead of raising `AssertionError` on a flipped-sign cuboid field, backed by negative mutation tests in `tests/test_analytic_identities_mutations.py`.
+
+### Notes
+
+Two findings ship with this release and both are stated here rather than in a footnote, because a release note that omitted them would be the one dishonest document in the repository.
+
+- **The TEAM 20 force does not converge under refinement, so no TEAM 20 force from this model family should be quoted to better than about ±15 %.** The shipped mesh puts the integration surface inside the single hex layer that spans the 1.6 mm pole-to-plate clearance. Round 2 moved it into resolved air on all six faces and measured a ladder above that mesh, and across all four densities under one surface rule `|Fz|` reads `77.2215`, `63.6756`, `85.4589` and `68.3037 N` on `68 850`, `99 640`, `147 392` and `235 467` hexes, which is `41.95 %`, `17.05 %`, `57.09 %` and `25.56 %` from the measured `54.4 N`. The sequence overshoots and comes back, so the convergence ratio `(F1-F2)/(F2-F3)` is `-1.2698`: there is no observed order, no Richardson extrapolation and therefore no discretisation estimate. Fourfold finer face quadrature does not settle it (`-59.2007`, `-91.38` and `-75.07 N` on the three refined meshes, ratio `-1.9737`). The three refined rungs spread `21.78 N` around a mean of `72.48 N`, and that spread, not the `5 %` gate, is the honest error bar today. The gate stays a strict `xfail`, the `5 %` assertion is untouched, and the ladder, its cause and the proposed next steps are recorded in `docs/adr/0019-tier2-force-surface.md`.
+- **The TEAM 20 field gate's `0.32 %` is one mesh's result, not a general accuracy claim.** On the shipped mesh the sampled mean pole `Bz` is `-1.744406 T`, `0.3196 %` from the measured `-1.75 T`. On the three ladder meshes the same average reads `-1.857908 T` (`6.17 %`), `-2.011970 T` (`14.97 %`) and `-1.870937 T` (`6.91 %`). The recorded value and its `4.5 %` gate are unchanged, because moving a gate to match a mesh is not a measurement. Anyone quoting `0.32 %` should read this sentence next to it.
 
 ## [0.1.1] - 2026-12-01
 
