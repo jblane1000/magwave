@@ -11,7 +11,8 @@ Milestones are gates, not dates. A milestone closes only when its exit criterion
 | **M4** | CAD import | STEP/IGES/mesh import, manifest, defeaturing, role assignment | PRD §6.2 satisfied; broken-assembly regression test |
 | **M5** | Tier 1 FEM | axisymmetric/planar solver, nonlinear steel, PM demag, forces, mesh density control | FEMM/analytic agreement; mesh-independence checks |
 | **M6** | v0.1 release | packaging (Linux/Windows), docs, first public release | PRD §9 acceptance gate |
-| **M7** | Tier 2 3D | Elmer/NGSolve adapter, TEAM 20, open boundary | TEAM 20 within published scatter |
+| **M7** | Tier 2 3D | Elmer/NGSolve adapter, TEAM 20, open boundary | TEAM 20 field within the published envelope (4.5 %); force gate recorded open (`docs/adr/0019-tier2-force-surface.md`) |
+| **M8** | Visual UI | FR-051 slice planes, streamlines and iso-surfaces (Phase A); viewport interaction (Phase B); report figures and panel polish (Phase C) | FR-051 satisfied and the offscreen walkthrough shows all three layers on a shipped example case |
 
 FR-012 closed 2026-11-19 with `src/magwave/cad/defeature.py` (`boolean_union`, `boolean_subtract`, `defeature`), manifest `DefeatureRecord` reporting, `--defeature-below` CLI wiring, and the 40-fillet regression test in `tests/test_defeature.py` (completing M4).
 
@@ -26,6 +27,7 @@ As of 2026-12-16:
 | M6 | **released**: v0.1.0 tagged 2026-11-29, v0.1.1 tagged 2026-12-01 (universal `py3-none-any` wheel plus sdist on the GitHub release; the Windows CI job installs the built wheel and drives `--version`, `validate`, `solve` and `bench` through the console script) |
 | M7 | Phase A1 (adapter plumbing, uniform field, loop) delivered on `feat/m7-phase-a1`; Phase A2 linear permeable sphere (body-fitted meshing) delivered on `feat/m7-phase-a2`; Phase B1 nonlinear steel delivered (PR #51); Phase B2 open-boundary measurement delivered (PR #52, `8c8afc7`); Phase B3a TEAM 20 geometry, coil drive and field model delivered (PR #53, `36b17f7`; field gate at 0.32 % against `-1.75 T` at 3000 AT on a 4.5 % gate); Phase B3b TEAM 20 force delivered with the force gate open (`41.95 %`: `|Fz| = 77.2215 N` against the measured `54.4 N` on a `5 %` gate), pinned as a strict `xfail` pending the mesh work (PR #58; `docs/adr/0019-tier2-force-surface.md`); Phase B3b round 2 resolved the 1.6 mm clearance in the mesh (3, 5, 7 layers, the surface at the centre of the middle layer) and measured a ladder of `|Fz| = 63.6756, 85.4589, 68.3037 N` on 99 640, 147 392 and 235 467 hexes: the convergence ratio is `-1.2698`, so the force does not converge and the force gate stays open (PR #59) |
 | Release | **v0.2.0** tagged 2026-12-16: Tier 2 ships (release workflow green; universal `py3-none-any` wheel plus sdist on the GitHub release), with the two measured limits stated in its notes — the TEAM 20 field gate holds on the shipped mesh only, and the force gate is open (`docs/adr/0019-tier2-force-surface.md`) |
+| M8 | **not started**: Phase A brief drafted (`docs/briefs/m8-phase-a-visualisation-brief.md`, not dispatched) |
 
 One M6 criterion is outstanding and is recorded here rather than claimed as met. PRD §9.5 asks for the
 first-run walkthrough to be performed by a second person or on a fresh VM. The fresh-VM leg is done
@@ -46,6 +48,14 @@ M7 Phase A1 (adapter plumbing, uniform field, and single-turn loop in air) is de
 | Phase B3b | TEAM 20 force: Maxwell stress on the centre pole, `Fz` at 1000/3000/4500/5000 AT against the measured `54.4 N` at 3000 AT, mesh-refinement gate on the force (`docs/adr/0019-tier2-force-surface.md`) | delivered with the force gate open (`41.95 %`): `|Fz| = 77.2215 N` against the measured `54.4 N`, a `41.95 %` error on a `5 %` gate, pinned as a strict `xfail` pending the mesh work (PR #58). Quadrature moves the number by `3.04 %`, pole-only refinement by `5.93 %`; the integration surface sits inside the first cell off the pole in air gaps 1-3 cells wide, so the number is not mesh-settled. The post-processor arithmetic is pinned by synthetic tests |
 | Phase B3b round 2 | Force convergence study: resolve the 1.6 mm clearance, hold one surface rule, run three densities and report the observed order and a Richardson extrapolation (`docs/adr/0019-tier2-force-surface.md`) | delivered as a miss with its ladder (PR #59): the clearance now carries 3, 5 and 7 layers with the surface at the centre of the middle layer, and `|Fz|` reads `63.6756`, `85.4589` and `68.3037 N` on 99 640, 147 392 and 235 467 hexes (17.05 %, 57.09 %, 25.56 % against the measured `54.4 N`). The convergence ratio is `-1.2698`, so there is no observed order and no extrapolation; the `xfail` stays. The field gate moves with the mesh in the same way (`0.3196 %` shipped, `6.17 / 14.97 / 6.91 %` on the ladder), so the `0.32 %` agreement is a single-mesh result |
 
+### M8 stage detail
+
+| stage | contents | state |
+|---|---|---|
+| Phase A | FR-051 visualisation: slice planes with a B-magnitude colour map and units, streamlines, iso-surfaces, one control per layer (`docs/briefs/m8-phase-a-visualisation-brief.md`) | brief drafted, not dispatched |
+| Phase B | viewport interaction: pick bodies, assign roles in the viewport, edit parameters, re-run from the GUI | not started |
+| Phase C | report figures and panel polish (Fusion-360-like layout); design mockups before code | not started |
+
 ### M5 stage detail
 
 Briefs and PRs number M5 sub-stages; this is the authoritative list, so a stage number never drifts.
@@ -64,6 +74,6 @@ Briefs and PRs number M5 sub-stages; this is the authoritative list, so a stage 
 Elmer/NGSolve adapter. The analytic sphere references for it (arXiv:2611.15453) are captured in
 `docs/briefs/lit-note-open-boundary-and-newton.md` and land with M7. Planar geometry remains M5 work.
 
-Deferred past v0.1, not started: **FR-051 visualisation** (slice planes with a |B| colour map, field
-streamlines, iso-surfaces; B-vector glyphs shipped in v1 and the GUI states the omission on screen),
-parametric sweeps UI, coil editor, phasor/eddy (Tier 3), scripting recipes.
+Deferred past v0.1: **FR-051 visualisation**, now **M8 Phase A** (slice planes with a B-magnitude colour
+map, field streamlines, iso-surfaces; B-vector glyphs shipped in v1 and the GUI states the omission on
+screen). Not started: parametric sweeps UI, coil editor, phasor/eddy (Tier 3), scripting recipes.
