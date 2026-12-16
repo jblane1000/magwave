@@ -1,16 +1,19 @@
 # MagWave
 
-Open-source 3D magnetic field simulator for **permanent magnets, coils and — later — steel**.
+Open-source 3D magnetic field simulator for **permanent magnets, coils and steel**.
 
 MagWave is built for the case the existing tools get wrong: you have a **CAD assembly**, you need to know
 the field, and you do not want to spend five figures or a weekend on solver input files.
 
-> **Status: v0.1 released (v0.1.1, 2026-12-01), milestones M0–M6 complete.** Working today: the analytic Tier 0
-> solver, an axisymmetric Tier 1 finite-element solver with nonlinear steel, permanent-magnet
-> demagnetization, force computation and per-case mesh-density control with a convergence study, plus
-> the desktop GUI, CAD import and the validation harness. A universal wheel (`py3-none-any`) and sdist
-> are published on GitHub releases. Arbitrary 3D assemblies are Tier 2 (M7, not started — see
-> [docs/ROADMAP.md](docs/ROADMAP.md)).
+> **Status: v0.2.0 (2026-12-16), milestones M0–M7 complete.** Tier 2 is here: 3D magnetostatics
+> through the Elmer engine adapter, with a linear permeable sphere, nonlinear steel, an open-boundary
+> truncation study, and TEAM 20 solved for both the field and the force. Tier 0 and Tier 1 are
+> unchanged and remain the default where they apply. Two measured limits ship with it: the TEAM 20
+> field gate passes at 0.32 % on the shipped mesh only (6.17 / 14.97 / 6.91 % on finer meshes), and the
+> TEAM 20 force gate is open because `|Fz|` does not converge under refinement, so no TEAM 20 force
+> from this model is quoted to better than about ±15 %. A universal wheel (`py3-none-any`) and sdist
+> are published on GitHub releases. Details in [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) and
+> [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Why this exists
 
@@ -28,7 +31,7 @@ rests on.
 |---|---|---|---|
 | **0 — analytic** | field of block/cylinder/ring magnets and coils anywhere, instantly; forces between magnets | anything containing permeable (steel) material | implemented |
 | **1 — 2D / axisymmetric FEM** | steel, saturation, forces on round or constant-section parts: solenoids, pot magnets, magnetizing fixtures, speakers | arbitrary 3D assemblies | implemented — linear and nonlinear steel, permanent-magnet demagnetization, forces, mesh-density control |
-| **2 — 3D FEM** | arbitrary assemblies with iron, saturation, forces | speed of a 40-year commercial BEM kernel | later target |
+| **2 — 3D FEM** | arbitrary assemblies with iron, saturation, forces | speed of a 40-year commercial BEM kernel; force validated to no better than about ±15 % today | implemented for assemblies of axis-aligned bodies through the Elmer adapter (Docker); TEAM 20 field and force measured, force gate open |
 | **3 — transient / eddy** | capacitor-discharge pulses, eddy currents, motion | — | research |
 
 Tier 0 cannot answer a magnetizing fixture, because a fixture has a steel body. Tier 0 exists to prove
@@ -164,6 +167,42 @@ magwave export examples/solve-dipole.json --points "0,0,0.5" [--format csv|json]
 ```
 
 Exit codes for `magwave run`: `0` on success (or with `--dry-run`, the engine would accept the case and nothing was solved), `1` when the case fails to load or validate, and `2` when the selected engine refuses the case.
+
+## Tier 2: 3D magnetostatics
+
+Tier 2 runs a 3D magnetostatic solve through the Elmer adapter. It needs Docker and an Elmer image
+(`scimulate/elmer:latest` by default); Elmer is GPL and is invoked as an external process, never
+linked or bundled (see [docs/adr/0002-licence-strategy.md](docs/adr/0002-licence-strategy.md)). The
+solve report records the `ElmerSolver` version and the digest of the image it ran under, so a result
+can be traced back to the exact binary that produced it.
+
+```bash
+magwave run examples/team20-field-3000at.json --engine elmer --dry-run
+magwave solve examples/team20-field-3000at.json --engine elmer --max-iterations 50
+```
+
+Reach for Tier 2 when the part is not axisymmetric, or when the assembly is genuinely
+three-dimensional. Reach for Tier 1 when the problem is round and axisymmetric: it is faster, it has
+no Docker dependency, and its forces pass their gate, which the Tier 2 force does not. Tier 0 stays
+the answer for closed-form shapes and coils.
+
+What it does today: single magnets, air-only coils, linear permeable spheres, nonlinear steel with a
+Newton iteration on a measured B-H curve, multi-body axis-aligned assemblies with a coil drive, and
+Maxwell-stress force on a body face set.
+
+What it does not do, measured rather than assumed:
+
+- **Forces are not validated.** TEAM 20 `|Fz|` does not converge under mesh refinement: 77.2215,
+  63.6756, 85.4589 and 68.3037 N across four densities against a measured 54.4 N, convergence ratio
+  -1.2698, so no observed order and no extrapolation exist. Treat any Tier 2 force as good to about
+  ±15 % and no better ([docs/adr/0019-tier2-force-surface.md](docs/adr/0019-tier2-force-surface.md)).
+- **The TEAM 20 field gate's 0.32 % is a single-mesh result.** The same average reads 6.17, 14.97 and
+  6.91 % on the three finer ladder meshes.
+- Geometry is limited to axis-aligned bodies meshed from the case file; STEP import feeds Tiers 0 and
+  1, not the Tier 2 assembly mesher. TEAM 20's corner radii are omitted, which puts the copper volume
+  11.78 % low (ADR 0018).
+- The TEAM 20 box is a 0.5 m cube, not the 1.5 m cube the 10R truncation point would justify, because
+  the pinned image cannot solve the larger grid. That truncation residual is a recorded known limit.
 
 ## Development
 
