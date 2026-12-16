@@ -7,7 +7,7 @@ Milestones are gates, not dates. A milestone closes only when its exit criterion
 | **M0** | Specifications | this repository: research, PRD, architecture, ADRs, checklists | owner review of Phase 0 |
 | **M1** | Skeleton + harness | package layout, case model, units, CLI stub, **benchmark harness**, CI | 12 analytic cases green in CI; case round-trip test |
 | **M2** | Tier 0 solver | Magpylib engine, magnet/coil sources, sampling, forces, CSV/JSON export | FR-030/031/032/050/052 satisfied; 10⁴ points ≤ 100 ms |
-| **M3** | Desktop UI v1 | open case, assign roles, run, slice/glyph/streamline, report export | a new user completes the README walkthrough unassisted |
+| **M3** | Desktop UI v1 | open case, assign roles, run, B-vector glyphs, report export (slice planes, streamlines and iso-surfaces are FR-051 and were carved out of v1 by the FR-061 acceptance text; the GUI says so on screen) | a new user completes the README walkthrough unassisted |
 | **M4** | CAD import | STEP/IGES/mesh import, manifest, defeaturing, role assignment | PRD §6.2 satisfied; broken-assembly regression test |
 | **M5** | Tier 1 FEM | axisymmetric/planar solver, nonlinear steel, PM demag, forces, mesh density control | FEMM/analytic agreement; mesh-independence checks |
 | **M6** | v0.1 release | packaging (Linux/Windows), docs, first public release | PRD §9 acceptance gate |
@@ -17,7 +17,7 @@ FR-012 closed 2026-11-19 with `src/magwave/cad/defeature.py` (`boolean_union`, `
 
 ## Status
 
-As of 2026-12-02:
+As of 2026-12-16:
 
 | # | State |
 |---|---|
@@ -25,10 +25,11 @@ As of 2026-12-02:
 | M5 | closed; every stage delivered (M5.4b not adopted, recorded as superseded history in ADR 0009) |
 | M6 | **released**: v0.1.0 tagged 2026-11-29, v0.1.1 tagged 2026-12-01 (universal `py3-none-any` wheel plus sdist on the GitHub release; the Windows CI job installs the built wheel and drives `--version`, `validate`, `solve` and `bench` through the console script) |
 | M7 | Phase A1 (adapter plumbing, uniform field, loop) delivered on `feat/m7-phase-a1`; Phase A2 linear permeable sphere (body-fitted meshing) delivered on `feat/m7-phase-a2`; Phase B1 nonlinear steel delivered (PR #51); Phase B2 open-boundary measurement delivered (PR #52, `8c8afc7`); Phase B3a TEAM 20 geometry, coil drive and field model delivered (PR #53, `36b17f7`; field gate at 0.32 % against `-1.75 T` at 3000 AT on a 4.5 % gate); Phase B3b TEAM 20 force delivered with the force gate open (`41.95 %`: `|Fz| = 77.2215 N` against the measured `54.4 N` on a `5 %` gate), pinned as a strict `xfail` pending the mesh work (PR #58; `docs/adr/0019-tier2-force-surface.md`); Phase B3b round 2 resolved the 1.6 mm clearance in the mesh (3, 5, 7 layers, the surface at the centre of the middle layer) and measured a ladder of `|Fz| = 63.6756, 85.4589, 68.3037 N` on 99 640, 147 392 and 235 467 hexes: the convergence ratio is `-1.2698`, so the force does not converge and the force gate stays open (PR #59) |
+| Release | **v0.2.0** tagged 2026-12-16: Tier 2 ships (release workflow green; universal `py3-none-any` wheel plus sdist on the GitHub release), with the two measured limits stated in its notes — the TEAM 20 field gate holds on the shipped mesh only, and the force gate is open (`docs/adr/0019-tier2-force-surface.md`) |
 
 One M6 criterion is outstanding and is recorded here rather than claimed as met. PRD §9.5 asks for the
 first-run walkthrough to be performed by a second person or on a fresh VM. The fresh-VM leg is done
-and evidenced; the second-person leg has not been performed, and both v0.1.0 and v0.1.1 shipped
+and evidenced; the second-person leg has not been performed, and v0.1.0, v0.1.1 and v0.2.0 all shipped
 without it.
 
 M7 Phase A1 (adapter plumbing, uniform field, and single-turn loop in air) is delivered on `feat/m7-phase-a1`; the loop closed form is met within the measured accuracy stated in the phase report (see `docs/briefs/m7-phase-a1-report.md`). Phase A2 (`feat/m7-phase-a2`, PR #50) delivered loop refinement and the body-fitted linear permeable sphere. Phase B1 (`feat/m7-phase-b1-nonlinear`, PR #51) delivered nonlinear `H-B Curve` steel (`steel-team20`) on the Tier 2 sphere path with Newton–Raphson convergence reporting and Tier 1 (`fem2d`) cross-checking. Phase B2 (`feat/m7-phase-b2-open-boundary`, PR #52, merged as `8c8afc7`) adds the analytic sphere magnet yardstick, the Tier 2 magnetised sphere body path, and the `5R`/`10R`/`20R` box-truncation measurement (`docs/adr/0017-open-boundary-measurement.md`). Phase B3a (`36b17f7`, PR #53) delivered the axis-aligned multi-body mesher, the four-rectangle rectangular-ring coil drive, nonlinear steel on the pole and the yoke, the `magwave.case/2` `assembly`/`averages` keys and the TEAM 20 case (`docs/adr/0018-tier2-multibody-team20.md`), passing the field gate at 0.32 % against the measured `-1.75 T` at 3000 AT on a 4.5 % gate. Phase B3b (TEAM 20 force: Maxwell stress on the centre pole) is delivered on `feat/m7-phase-b3b-team20-force` (PR #58) **with the force gate open**: `|Fz| = 77.2215 N` at 3000 AT against the measured `54.4 N`, a `41.95 %` error on a `5 %` gate, with a `3.04 %` quadrature spread, a `5.93 %` change under pole-only refinement and a surface that sits inside the first cell off the pole in air gaps 1-3 cells wide. The gate test is pinned as a strict `xfail` carrying that number, the one-hex-layer cause and both convergence measurements in its reason, and the constraint is recorded in `docs/adr/0019-tier2-force-surface.md`; a pass under 5 % turns the marker into a failure, so the miss is tracked rather than tuned away. The Elmer binaries in `tools/elmer_force.py` and `tools/elmer_permeable.py` remain M5 verification oracles.
@@ -63,5 +64,6 @@ Briefs and PRs number M5 sub-stages; this is the authoritative list, so a stage 
 Elmer/NGSolve adapter. The analytic sphere references for it (arXiv:2611.15453) are captured in
 `docs/briefs/lit-note-open-boundary-and-newton.md` and land with M7. Planar geometry remains M5 work.
 
-Deferred past v0.1, not started: parametric sweeps UI, coil editor, phasor/eddy (Tier 3), scripting
-recipes.
+Deferred past v0.1, not started: **FR-051 visualisation** (slice planes with a |B| colour map, field
+streamlines, iso-surfaces; B-vector glyphs shipped in v1 and the GUI states the omission on screen),
+parametric sweeps UI, coil editor, phasor/eddy (Tier 3), scripting recipes.
