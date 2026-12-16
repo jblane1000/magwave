@@ -1016,6 +1016,94 @@ def _region_axis_sizes(region: AssemblyRegion, default_size: float) -> tuple[flo
     return (float(es[0]), float(es[1]), float(es[2]))
 
 
+def validate_layer_overrides(
+    layer_overrides: Sequence[tuple[int, float, float, int]],
+) -> tuple[tuple[int, float, float, int], ...]:
+    """Validate per-axis interval cell-count overrides for ``write_assembly_mesh``."""
+    if isinstance(layer_overrides, str | bytes) or not isinstance(layer_overrides, Sequence):
+        raise ValueError(
+            f"layer_overrides must be a sequence of (axis, lo, hi, cells) tuples, got {layer_overrides!r}"
+        )
+    validated: list[tuple[int, float, float, int]] = []
+    for idx, entry in enumerate(layer_overrides):
+        if isinstance(entry, str | bytes) or not isinstance(entry, Sequence) or len(entry) != 4:
+            raise ValueError(
+                f"layer_overrides[{idx}] must be a 4-tuple (axis, lo, hi, cells), got {entry!r}"
+            )
+        axis_raw, lo_raw, hi_raw, cells_raw = entry
+        if isinstance(axis_raw, bool) or not isinstance(axis_raw, int) or axis_raw not in (0, 1, 2):
+            raise ValueError(
+                f"layer_overrides[{idx}].axis must be 0, 1, or 2 (not bool), got {axis_raw!r}"
+            )
+        if (
+            isinstance(lo_raw, bool)
+            or isinstance(hi_raw, bool)
+            or not isinstance(lo_raw, int | float)
+            or not isinstance(hi_raw, int | float)
+        ):
+            raise ValueError(
+                f"layer_overrides[{idx}] bounds must be finite numbers, got {(lo_raw, hi_raw)!r}"
+            )
+        lo_f = float(lo_raw)
+        hi_f = float(hi_raw)
+        if not (math.isfinite(lo_f) and math.isfinite(hi_f)):
+            raise ValueError(
+                f"layer_overrides[{idx}] bounds must be finite, got {(lo_raw, hi_raw)!r}"
+            )
+        if hi_f <= lo_f:
+            raise ValueError(f"layer_overrides[{idx}] requires hi > lo, got {(lo_f, hi_f)!r}")
+        if isinstance(cells_raw, bool) or not isinstance(cells_raw, int) or cells_raw < 1:
+            raise ValueError(
+                f"layer_overrides[{idx}].cells must be an int >= 1 (not bool), got {cells_raw!r}"
+            )
+        validated.append((int(axis_raw), lo_f, hi_f, int(cells_raw)))
+    return tuple(validated)
+
+
+def _apply_axis_layer_overrides(
+    lines: list[float],
+    axis_faces: Sequence[float],
+    axis: int,
+    overrides: Sequence[tuple[int, float, float, int]],
+    *,
+    tol: float = 1e-12,
+) -> list[float]:
+    axis_overrides = [(lo, hi, cells) for ax, lo, hi, cells in overrides if ax == axis]
+    if not axis_overrides:
+        return lines
+
+    axis_name = ("x", "y", "z")[axis]
+    current = list(lines)
+    seen: set[tuple[int, int]] = set()
+    for lo, hi, cells in axis_overrides:
+        lo_face_idx = next((i for i, v in enumerate(axis_faces) if abs(v - lo) <= tol), None)
+        hi_face_idx = next((i for i, v in enumerate(axis_faces) if abs(v - hi) <= tol), None)
+        if lo_face_idx is None or hi_face_idx is None or hi_face_idx != lo_face_idx + 1:
+            near_lo = min(current, key=lambda v: abs(v - lo))
+            near_hi = min(current, key=lambda v: abs(v - hi))
+            if lo_face_idx is None or hi_face_idx is None:
+                detail = "both lo and hi must already be grid lines on that axis"
+            else:
+                detail = "lo and hi must be adjacent grid lines (an elementary interval)"
+            raise ValueError(
+                f"layer_overrides on axis {axis} ({axis_name!r}) interval [{lo:g}, {hi:g}]: "
+                f"{detail}; nearest grid lines are {near_lo!r} (for {lo!r}) and {near_hi!r} (for {hi!r})"
+            )
+        if (lo_face_idx, hi_face_idx) in seen:
+            raise ValueError(
+                f"duplicate layer_override on axis {axis} ({axis_name!r}) interval [{lo:g}, {hi:g}]"
+            )
+        seen.add((lo_face_idx, hi_face_idx))
+
+        lo_idx = next(i for i, v in enumerate(current) if abs(v - lo) <= tol)
+        hi_idx = next(i for i, v in enumerate(current) if abs(v - hi) <= tol)
+        p = current[lo_idx]
+        q = current[hi_idx]
+        interior = [p + (q - p) * k / cells for k in range(1, cells)]
+        current = current[: lo_idx + 1] + interior + current[hi_idx:]
+    return current
+
+
 def write_assembly_mesh(
     directory: Path | str,
     *,
@@ -1023,8 +1111,19 @@ def write_assembly_mesh(
     outer_box: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
     element_size: float,
     required_coords: tuple[Sequence[float], Sequence[float], Sequence[float]] = ((), (), ()),
+    layer_overrides: Sequence[tuple[int, float, float, int]] = (),
 ) -> dict[str, Any]:
-    """Write a deterministic all-hex tensor-grid Elmer mesh for axis-aligned regions."""
+    """Write a deterministic all-hex tensor-grid Elmer mesh for axis-aligned regions.
+
+    ``layer_overrides`` is purely a meshing control (never physics): each
+    ``(axis, lo, hi, cells)`` entry forces the adjacent-face interval ``[lo, hi]`` on
+    ``axis`` (0/1/2 for x/y/z) to be subdivided into exactly ``cells`` layers, replacing
+    whatever interior grid lines the default sizing rules produced. This exists because an
+    air interval between two body faces inherits its cell size from the adjacent bodies (so
+    global body refinement can leave a narrow air clearance at one layer), whereas a
+    Maxwell-stress integration surface needs resolved air beneath it to avoid trilinear
+    blending with steel-side interface nodes.
+    """
     if not regions:
         raise ValueError("regions must not be empty")
     if (
@@ -1042,9 +1141,7 @@ def write_assembly_mesh(
             raise ValueError(f"outer_box[{axis_idx}] requires finite hi > lo, got {(lo, hi)!r}")
     if len(required_coords) != 3:
         raise ValueError("required_coords must be a 3-tuple of coordinate sequences")
-
-    out = Path(directory)
-    out.mkdir(parents=True, exist_ok=True)
+    validated_overrides = validate_layer_overrides(layer_overrides)
 
     axis_intervals: list[list[tuple[float, float, float]]] = [[], [], []]
     for region in regions:
@@ -1063,6 +1160,26 @@ def write_assembly_mesh(
     gz = _build_assembly_axis_lines(
         float(outer_box[2][0]), float(outer_box[2][1]), axis_intervals[2], required_coords[2], h
     )
+
+    if validated_overrides:
+        tol = 1e-12
+        axis_faces = [
+            _dedupe_sorted_coords(
+                [
+                    float(outer_box[ax][0]),
+                    float(outer_box[ax][1]),
+                    *(val for b0, b1, _ in axis_intervals[ax] for val in (b0, b1)),
+                ],
+                tol=tol,
+            )
+            for ax in range(3)
+        ]
+        gx = _apply_axis_layer_overrides(gx, axis_faces[0], 0, validated_overrides, tol=tol)
+        gy = _apply_axis_layer_overrides(gy, axis_faces[1], 1, validated_overrides, tol=tol)
+        gz = _apply_axis_layer_overrides(gz, axis_faces[2], 2, validated_overrides, tol=tol)
+
+    out = Path(directory)
+    out.mkdir(parents=True, exist_ok=True)
 
     nx = len(gx) - 1
     ny = len(gy) - 1

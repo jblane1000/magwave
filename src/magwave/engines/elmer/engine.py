@@ -40,6 +40,7 @@ from .deck import (
 )
 from .mesh import (
     node_at,
+    validate_layer_overrides,
     write_assembly_mesh,
     write_box_mesh,
     write_ogrid_mesh,
@@ -350,6 +351,7 @@ class ElmerEngine:
         box_half_extent: float | None = None,
         inner_box_half: float | None = None,
         assembly_element_size: float | None = None,
+        assembly_layer_overrides: Sequence[tuple[int, float, float, int]] = (),
         solve_timeout_s: int = 900,
         assembly_linear_tolerance: float = 1e-3,
         assembly_linear_max_iterations: int = 4000,
@@ -366,8 +368,12 @@ class ElmerEngine:
         Level ``1`` reproduces Phase A1's mesh byte-for-byte.
 
         ``assembly_element_size`` overrides ``case.assembly.element_size`` (metres) for
-        multi-body tensor-grid assembly meshes. ``solve_timeout_s`` sets the Docker
-        solver timeout (seconds, default 900) for assembly solves.
+        multi-body tensor-grid assembly meshes. ``assembly_layer_overrides`` is purely a
+        meshing control (never physics): each ``(axis, lo, hi, cells)`` tuple forces an
+        adjacent-face interval ``[lo, hi]`` on ``axis`` (0/1/2 for x/y/z) to be subdivided
+        into exactly ``cells`` layers, e.g. to resolve an air clearance beneath a Maxwell-stress
+        surface where default body sizing would leave one layer. ``solve_timeout_s`` sets the
+        Docker solver timeout (seconds, default 900) for assembly solves.
         """
         if not isinstance(image, str) or not image.strip():
             raise ValueError(f"image must be a non-empty string, got {image!r}")
@@ -480,6 +486,7 @@ class ElmerEngine:
         self._assembly_element_size = (
             None if assembly_element_size is None else float(assembly_element_size)
         )
+        self._assembly_layer_overrides = validate_layer_overrides(assembly_layer_overrides)
         self._solve_timeout_s = int(solve_timeout_s)
         self._assembly_linear_tolerance = float(assembly_linear_tolerance)
         self._assembly_linear_max_iterations = int(assembly_linear_max_iterations)
@@ -534,6 +541,11 @@ class ElmerEngine:
     def assembly_element_size(self) -> float | None:
         """Optional element size override [m] for multi-body assembly meshes."""
         return self._assembly_element_size
+
+    @property
+    def assembly_layer_overrides(self) -> tuple[tuple[int, float, float, int], ...]:
+        """Optional per-axis ``(axis, lo, hi, cells)`` meshing overrides for assemblies."""
+        return self._assembly_layer_overrides
 
     @property
     def solve_timeout_s(self) -> int:
@@ -1277,6 +1289,7 @@ class ElmerEngine:
             outer_box=assembly.outer_box,
             element_size=float(elem_size),
             required_coords=(req_coords[0], req_coords[1], req_coords[2]),
+            layer_overrides=self._assembly_layer_overrides,
         )
 
         pole_thickness_cells, gap_cells = _assembly_resolution_counts(assembly.regions, mesh_info)
@@ -1719,6 +1732,9 @@ class ElmerEngine:
                 if self._assembly_element_size is not None
                 else case.assembly.element_size
             )
+            report["layer_overrides"] = [
+                [axis, lo, hi, cells] for axis, lo, hi, cells in self._assembly_layer_overrides
+            ]
             if force_box is not None:
                 from .force import box_force, steel_mu_lookup
 
