@@ -436,11 +436,13 @@ def test_mapper_counts_on_this_tree():
     # Pinned repository ADR constraint counts after triaging ADRs 0006-0009 and adding ADRs
     # 0014-0018. ADR 0018 (TEAM 20 multi-body assembly) adds 14 constraints: 10 enforced, 4
     # prose-only, so the pin moves 115/92/23 -> 129/102/27 in the same commit that adds it.
+    # ADR 0019 (TEAM 20 force surface) adds 3 constraints: 2 enforced, 1 prose-only, so the
+    # pin moves 129/102/27 -> 132/104/28 in the same commit that adds it.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 129
-    assert payload["enforced"] == 102
+    assert payload["constraints"] == 132
+    assert payload["enforced"] == 104
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 27
+    assert payload["prose_only"] == 28
     assert payload["dangling"] == []

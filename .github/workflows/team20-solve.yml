@@ -54,9 +54,12 @@ jobs:
       - name: TEAM 20 field, refinement, convergence and averaging gates
         # Wall time is the discriminant: a skipped solve goes green in seconds, while a real
         # converged 3D field solve takes minutes. The echo makes that visible in the log.
+        # `-s` keeps stdout live because every gate prints its measured numbers, and the 3000 AT
+        # force gate is a strict xfail that pytest would otherwise print as a bare `x`: the
+        # verdict is deferred, the measurement is the evidence and it has to stay in this log.
         env:
           MAGWAVE_TEAM20_SOLVE: "1"
         run: |
           start=$(date +%s)
-          pytest -q -k team20 --junit-xml=/tmp/team20.xml
+          pytest -q -s -rxX -k team20 --junit-xml=/tmp/team20.xml
           echo "team20 solve wall time: $(( $(date +%s) - start )) s"
