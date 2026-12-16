@@ -438,11 +438,14 @@ def test_mapper_counts_on_this_tree():
     # prose-only, so the pin moves 115/92/23 -> 129/102/27 in the same commit that adds it.
     # ADR 0019 (TEAM 20 force surface) adds 3 constraints: 2 enforced, 1 prose-only, so the
     # pin moves 129/102/27 -> 132/104/28 in the same commit that adds it.
+    # ADR 0019's round-2 section adds 4 constraints: 2 enforced (the clearance control and the open
+    # force gate) and 2 prose-only (the field-gate mesh sensitivity and the next-step ordering), so
+    # the pin moves 132/104/28 -> 136/106/30 in the same commit that adds them.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 132
-    assert payload["enforced"] == 104
+    assert payload["constraints"] == 136
+    assert payload["enforced"] == 106
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 28
+    assert payload["prose_only"] == 30
     assert payload["dangling"] == []
