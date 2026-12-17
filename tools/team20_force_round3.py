@@ -34,7 +34,8 @@ import json
 import math
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +44,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+import magwave.engines.elmer.force as elmer_force  # noqa: E402
 from magwave.cases import Case  # noqa: E402
 from magwave.engines.base import EngineError  # noqa: E402
 from magwave.engines.elmer.engine import (  # noqa: E402
@@ -92,6 +94,25 @@ def parse_samples(raw: str) -> tuple[int, int]:
     if n0 < 3 or n1 < 3:
         raise argparse.ArgumentTypeError(f"samples must each be >= 3, got {(n0, n1)!r}")
     return (n0, n1)
+
+
+def parse_sweep(raw: str | None) -> tuple[tuple[int, int], ...]:
+    """Parse semicolon-separated ``'N0,N1'`` pairs into a deduplicated tuple."""
+    if raw is None:
+        return ()
+    text = str(raw).strip()
+    if not text:
+        return ()
+
+    parsed: list[tuple[int, int]] = []
+    seen: set[tuple[int, int]] = set()
+    for part in text.split(";"):
+        pair = parse_samples(part)
+        if pair in seen:
+            raise argparse.ArgumentTypeError(f"duplicate sweep setting {pair!r} in {raw!r}")
+        seen.add(pair)
+        parsed.append(pair)
+    return tuple(parsed)
 
 
 def _positive_float(raw: str) -> float:
@@ -251,26 +272,147 @@ def _append_record(out_path: Path, record: Mapping[str, Any]) -> None:
     out_path.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _sweep_entry_from_report(samples_pair: tuple[int, int], force_rep: Any) -> dict[str, Any]:
+    force_refined_z = (
+        float(force_rep.force_refined_n[2])
+        if hasattr(force_rep, "force_refined_n")
+        else float(force_rep.force_refined_z)
+    )
+    return {
+        "samples": [int(samples_pair[0]), int(samples_pair[1])],
+        "force_z": float(force_rep.force_z),
+        "force_n": [float(v) for v in force_rep.force_n],
+        "force_refined_z": force_refined_z,
+        "quadrature_rel_delta": float(force_rep.quadrature_rel_delta),
+    }
+
+
+def build_sweep_entries(
+    evaluations: Mapping[tuple[int, int], Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Normalise and sort sweep evaluations by ``n0 * n1`` then ``n0, n1``."""
+    entries: list[dict[str, Any]] = []
+    for pair, raw_entry in evaluations.items():
+        raw_samples = raw_entry.get("samples", pair)
+        n0, n1 = int(raw_samples[0]), int(raw_samples[1])
+        entries.append(
+            {
+                "samples": [n0, n1],
+                "force_z": float(raw_entry["force_z"]),
+                "force_n": [float(v) for v in raw_entry["force_n"]],
+                "force_refined_z": float(raw_entry["force_refined_z"]),
+                "quadrature_rel_delta": float(raw_entry["quadrature_rel_delta"]),
+            }
+        )
+    entries.sort(
+        key=lambda item: (
+            int(item["samples"][0]) * int(item["samples"][1]),
+            int(item["samples"][0]),
+            int(item["samples"][1]),
+        )
+    )
+    return entries
+
+
+@contextmanager
+def _quadrature_sweep_patch(
+    evaluations: dict[tuple[int, int], dict[str, Any]],
+    sweep: Sequence[tuple[int, int]],
+    primary: tuple[int, int] | None = None,
+) -> Iterator[None]:
+    """Temporarily wrap ``magwave.engines.elmer.force.box_force`` for same-solve sweeps."""
+    real_box_force = elmer_force.box_force
+
+    def _wrapped_box_force(
+        axis_lines: Any,
+        b_nodal: Any,
+        box: BoxBounds,
+        *,
+        samples: tuple[int, int] = DEFAULT_FORCE_SAMPLES,
+        mu_at: Any = None,
+        refine: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        requested = (int(samples[0]), int(samples[1]))
+        ordered_settings: list[tuple[int, int]] = []
+        for raw_pair in sweep:
+            pair = (int(raw_pair[0]), int(raw_pair[1]))
+            if pair not in ordered_settings:
+                ordered_settings.append(pair)
+        if primary is not None:
+            prim = (int(primary[0]), int(primary[1]))
+            if prim not in ordered_settings:
+                ordered_settings.append(prim)
+        if requested not in ordered_settings:
+            ordered_settings.append(requested)
+
+        requested_rep: Any = None
+        for pair in ordered_settings:
+            rep = real_box_force(
+                axis_lines,
+                b_nodal,
+                box,
+                samples=pair,
+                mu_at=mu_at,
+                refine=refine,
+                **kwargs,
+            )
+            evaluations[pair] = _sweep_entry_from_report(pair, rep)
+            if pair == requested:
+                requested_rep = rep
+        return requested_rep
+
+    elmer_force.box_force = _wrapped_box_force
+    try:
+        yield
+    finally:
+        elmer_force.box_force = real_box_force
+
+
+def run_with_force_sweep(
+    engine: Any,
+    case: Case,
+    box: BoxBounds,
+    samples: tuple[int, int],
+    sweep: Sequence[tuple[int, int]] = (),
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Run a single solve, optionally sweeping ``box_force`` across ``sweep`` settings."""
+    sweep_pairs = tuple((int(pair[0]), int(pair[1])) for pair in sweep)
+    if not sweep_pairs:
+        _res, rep = engine.solve_with_report(
+            case,
+            force_box=box,
+            force_samples=samples,
+        )
+        return rep, []
+
+    evaluations: dict[tuple[int, int], dict[str, Any]] = {}
+    with _quadrature_sweep_patch(evaluations, sweep_pairs, primary=samples):
+        _res, rep = engine.solve_with_report(
+            case,
+            force_box=box,
+            force_samples=samples,
+        )
+    return rep, build_sweep_entries(evaluations)
+
+
 def _solve_and_extract(
     *,
     case: Case,
     engine: ElmerEngine,
     box: BoxBounds,
     samples: tuple[int, int],
-) -> tuple[dict[str, Any], int]:
+    sweep: Sequence[tuple[int, int]] = (),
+) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
     try:
-        _res, rep = engine.solve_with_report(
-            case,
-            force_box=box,
-            force_samples=samples,
-        )
+        rep, sweep_entries = run_with_force_sweep(engine, case, box, samples, sweep)
     except EngineError as exc:
         if any(prob.code == E_ELMER_UNAVAILABLE for prob in exc.problems):
             msg = "; ".join(prob.message for prob in exc.problems)
             print(f"SKIP: {_one_line(msg)}")
-            return {}, 3
+            return {}, [], 3
         raise
-    return rep, 0
+    return rep, sweep_entries, 0
 
 
 def _common_solve_fields(rep: Mapping[str, Any], box: BoxBounds) -> dict[str, Any]:
@@ -373,6 +515,15 @@ def format_record_block(record: Mapping[str, Any]) -> str:
     lines.append("  force_faces_Fz          :")
     for face_name, fz_val in record["force_faces"].items():
         lines.append(f"    {face_name:<6s} = {float(fz_val):+.6f} N")
+    sweep_entries = record.get("quadrature_sweep") or []
+    if sweep_entries:
+        lines.append("  quadrature_sweep        :")
+        for entry in sweep_entries:
+            s0, s1 = int(entry["samples"][0]), int(entry["samples"][1])
+            lines.append(
+                f"    ({s0}, {s1}) [{s0 * s1}/face] -> Fz={float(entry['force_z']):+.6f} N "
+                f"(rel_delta={float(entry['quadrature_rel_delta']):.4%})"
+            )
     return "\n".join(lines)
 
 
@@ -395,7 +546,12 @@ def run_quadrature(
     engine = _make_engine(image=image, allow_pull=allow_pull)
     box = pole_force_box(case.assembly)
 
-    rep, status = _solve_and_extract(case=case, engine=engine, box=box, samples=samples)
+    rep, _sweep_entries, status = _solve_and_extract(
+        case=case,
+        engine=engine,
+        box=box,
+        samples=samples,
+    )
     if status != 0:
         return status
 
@@ -418,6 +574,7 @@ def run_axial(
     side_cell_mm: float = DEFAULT_SIDE_CELL_MM,
     gap_layers: int = DEFAULT_GAP_LAYERS,
     samples: tuple[int, int] = DEFAULT_FORCE_SAMPLES,
+    sweep: tuple[tuple[int, int], ...] = (),
     image: str = DEFAULT_IMAGE,
     allow_pull: bool = False,
 ) -> int:
@@ -436,7 +593,13 @@ def run_axial(
     box = pole_force_box(case.assembly)
     mesh_stats = inspect_mesh(case, engine)
 
-    rep, status = _solve_and_extract(case=case, engine=engine, box=box, samples=samples)
+    rep, sweep_entries, status = _solve_and_extract(
+        case=case,
+        engine=engine,
+        box=box,
+        samples=samples,
+        sweep=sweep,
+    )
     if status != 0:
         return status
 
@@ -448,6 +611,7 @@ def run_axial(
         "gap_layers": int(gap_layers),
         "samples": [int(samples[0]), int(samples[1])],
         **_common_solve_fields(rep, box),
+        "quadrature_sweep": sweep_entries,
         "pole_axial_cells": mesh_stats["pole_axial_cells"],
         "pole_axial_min_m": mesh_stats["pole_axial_min_m"],
         "pole_axial_max_m": mesh_stats["pole_axial_max_m"],
@@ -469,6 +633,7 @@ def run_gaps(
     coil_leg_layers: int = 0,
     coil_plate_layers: int = 0,
     samples: tuple[int, int] = DEFAULT_FORCE_SAMPLES,
+    sweep: tuple[tuple[int, int], ...] = (),
     image: str = DEFAULT_IMAGE,
     allow_pull: bool = False,
 ) -> int:
@@ -491,7 +656,13 @@ def run_gaps(
     box = pole_force_box(case.assembly)
     mesh_stats = inspect_mesh(case, engine)
 
-    rep, status = _solve_and_extract(case=case, engine=engine, box=box, samples=samples)
+    rep, sweep_entries, status = _solve_and_extract(
+        case=case,
+        engine=engine,
+        box=box,
+        samples=samples,
+        sweep=sweep,
+    )
     if status != 0:
         return status
 
@@ -504,6 +675,7 @@ def run_gaps(
         "coil_plate_layers": int(coil_plate_layers),
         "samples": [int(samples[0]), int(samples[1])],
         **_common_solve_fields(rep, box),
+        "quadrature_sweep": sweep_entries,
         "cell_size_min": mesh_stats["cell_size_min"],
         "cell_size_max": mesh_stats["cell_size_max"],
     }
@@ -649,31 +821,89 @@ def _pole_axial_spacing_m(rec: Mapping[str, Any]) -> float:
     return POLE_AXIAL_SPAN_M / float(rec["axial_cells"])
 
 
-def analyse_axial(records: Sequence[Mapping[str, Any]]) -> str:
+def select_record_force(
+    record: Mapping[str, Any],
+    samples: tuple[int, int] | None = None,
+) -> tuple[float, float | None, bool]:
+    """Return ``(force_z, quadrature_rel_delta, from_sweep)`` for ``record``."""
+    if samples is not None:
+        target = (int(samples[0]), int(samples[1]))
+        for entry in record.get("quadrature_sweep") or ():
+            entry_samples = entry.get("samples")
+            if (
+                isinstance(entry_samples, Sequence)
+                and len(entry_samples) == 2
+                and (int(entry_samples[0]), int(entry_samples[1])) == target
+            ):
+                q_delta = entry.get("quadrature_rel_delta")
+                return (
+                    float(entry["force_z"]),
+                    None if q_delta is None else float(q_delta),
+                    True,
+                )
+
+    q_delta = record.get("quadrature_rel_delta")
+    return (
+        float(record["force_z"]),
+        None if q_delta is None else float(q_delta),
+        False,
+    )
+
+
+def analyse_axial(
+    records: Sequence[Mapping[str, Any]],
+    samples: tuple[int, int] | None = None,
+) -> str:
     """Sort axial rungs coarsest-to-finest, compute Richardson estimate, and emit verdict."""
     if not records:
         return "VERDICT: NOT CLOSED (axial record list contains no records)"
 
     ordered = sorted(records, key=lambda rec: (-_pole_axial_spacing_m(rec), str(rec["tag"])))
+    selected = [select_record_force(rec, samples) for rec in ordered]
 
-    lines = [
-        "## Pole axial refinement study",
-        (
-            "| tag | axial cells | pole dz min-max (mm) | side (mm) | gap layers | "
-            "hexes | nodes | wall (s) | Fz (N) | |Fz| (N) | err vs 54.4 N | quad_rel_delta |"
-        ),
-        "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for rec in ordered:
+    lines = ["## Pole axial refinement study"]
+    if samples is not None:
+        target = (int(samples[0]), int(samples[1]))
+        sweep_hits = sum(1 for _fz, _qd, from_sweep in selected if from_sweep)
+        if sweep_hits == len(ordered):
+            lines.append(
+                f"Note: using quadrature_sweep values for samples=({target[0]}, {target[1]}) "
+                f"for all {len(ordered)} rung(s)."
+            )
+        elif sweep_hits > 0:
+            fallback_tags = [
+                str(rec["tag"])
+                for rec, (_fz, _qd, from_sweep) in zip(ordered, selected, strict=True)
+                if not from_sweep
+            ]
+            lines.append(
+                f"Note: using quadrature_sweep values for samples=({target[0]}, {target[1]}) "
+                f"on {sweep_hits}/{len(ordered)} rung(s); falling back to primary force_z for: "
+                f"{', '.join(fallback_tags)}."
+            )
+        else:
+            lines.append(
+                f"Note: samples=({target[0]}, {target[1]}) not found in quadrature_sweep; "
+                "falling back to primary force_z for all rungs."
+            )
+
+    lines.extend(
+        [
+            (
+                "| tag | axial cells | pole dz min-max (mm) | side (mm) | gap layers | "
+                "hexes | nodes | wall (s) | Fz (N) | |Fz| (N) | err vs 54.4 N | quad_rel_delta |"
+            ),
+            "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for rec, (fz, q_delta, _from_sweep) in zip(ordered, selected, strict=True):
         n_ax = int(rec.get("pole_axial_cells", rec["axial_cells"]))
         dz_mean = _pole_axial_spacing_m(rec)
         dz_min = float(rec.get("pole_axial_min_m", dz_mean)) * 1000.0
         dz_max = float(rec.get("pole_axial_max_m", dz_mean)) * 1000.0
         side_mm = float(rec["side_cell_m"]) * 1000.0
         gap_layers = int(rec["gap_layers"])
-        fz = float(rec["force_z"])
         err_meas = abs(abs(fz) - MEASURED_FZ_MAG) / MEASURED_FZ_MAG
-        q_delta = rec.get("quadrature_rel_delta")
         q_str = f"{float(q_delta):.4%}" if q_delta is not None else "n/a"
         lines.append(
             f"| {rec['tag']} | {n_ax} | {dz_min:.4f}-{dz_max:.4f} | {side_mm:.4f} | "
@@ -682,11 +912,43 @@ def analyse_axial(records: Sequence[Mapping[str, Any]]) -> str:
             f"{err_meas:.2%} | {q_str} |"
         )
 
+    if any(rec.get("quadrature_sweep") for rec in ordered):
+        lines.extend(
+            [
+                "",
+                "### Available quadrature sweep per rung",
+                "| tag | setting | samples/face | Fz (N) | quad_rel_delta |",
+                "| --- | --- | ---: | ---: | ---: |",
+            ]
+        )
+        for rec in ordered:
+            sweep_entries = rec.get("quadrature_sweep") or ()
+            sorted_entries = sorted(
+                sweep_entries,
+                key=lambda item: (
+                    int(item["samples"][0]) * int(item["samples"][1]),
+                    int(item["samples"][0]),
+                    int(item["samples"][1]),
+                ),
+            )
+            for entry in sorted_entries:
+                n0, n1 = int(entry["samples"][0]), int(entry["samples"][1])
+                qd = entry.get("quadrature_rel_delta")
+                qd_str = f"{float(qd):.4%}" if qd is not None else "n/a"
+                lines.append(
+                    f"| {rec['tag']} | ({n0}, {n1}) | {n0 * n1} | "
+                    f"{float(entry['force_z']):+.6f} | {qd_str} |"
+                )
+
     if len(ordered) >= 2:
         lines.append("")
         lines.append("Successive differences (F_coarse - F_fine):")
-        for r_coarse, r_fine in zip(ordered, ordered[1:], strict=False):
-            diff = float(r_coarse["force_z"]) - float(r_fine["force_z"])
+        for (r_coarse, (f_coarse, _qc, _sc)), (r_fine, (f_fine, _qf, _sf)) in zip(
+            zip(ordered, selected, strict=True),
+            list(zip(ordered, selected, strict=True))[1:],
+            strict=False,
+        ):
+            diff = f_coarse - f_fine
             lines.append(f"  {r_coarse['tag']} -> {r_fine['tag']}: dF = {diff:+.6f} N")
 
     if len(ordered) < 3:
@@ -698,7 +960,7 @@ def analyse_axial(records: Sequence[Mapping[str, Any]]) -> str:
         return "\n".join(lines)
 
     r1, r2, r3 = ordered[-3], ordered[-2], ordered[-1]
-    f1, f2, f3 = float(r1["force_z"]), float(r2["force_z"]), float(r3["force_z"])
+    f1, f2, f3 = selected[-3][0], selected[-2][0], selected[-1][0]
     d12 = f1 - f2
     d23 = f2 - f3
 
@@ -830,6 +1092,7 @@ def run_analyse(
     quadrature_out: Path | None = None,
     axial_out: Path | None = None,
     gaps_out: Path | None = None,
+    samples: tuple[int, int] | None = None,
 ) -> int:
     """Read saved round-3 JSON record list(s) and print the requested analysis."""
     kind_paths: dict[str, Path | None] = {
@@ -841,11 +1104,6 @@ def run_analyse(
 
     loaded: dict[Path, list[dict[str, Any]]] = {}
     sections: list[str] = []
-    analysers = {
-        "quadrature": analyse_quadrature,
-        "axial": analyse_axial,
-        "gaps": analyse_gaps,
-    }
 
     for k in kinds_to_run:
         target = kind_paths[k]
@@ -863,7 +1121,12 @@ def run_analyse(
         recs = _filter_records_for_kind(loaded[target], k)
         if kind == "all" and out_path is not None and target == out_path and not recs:
             continue
-        sections.append(analysers[k](recs))
+        if k == "quadrature":
+            sections.append(analyse_quadrature(recs))
+        elif k == "axial":
+            sections.append(analyse_axial(recs, samples=samples))
+        else:
+            sections.append(analyse_gaps(recs))
 
     if not sections:
         if out_path is None and not any(kind_paths.values()):
@@ -923,6 +1186,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_FORCE_SAMPLES,
         help="face samples 'N0,N1' (default 9,5)",
     )
+    p_axial.add_argument(
+        "--sweep",
+        type=parse_sweep,
+        default=None,
+        help="semicolon-separated quadrature sweep settings 'N0,N1;...' evaluated on the same solve",
+    )
     p_axial.add_argument("--image", default=DEFAULT_IMAGE, help=f"Docker image ({DEFAULT_IMAGE})")
     p_axial.add_argument("--allow-pull", action="store_true", help="allow pulling Docker image")
 
@@ -962,6 +1231,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_FORCE_SAMPLES,
         help="face samples 'N0,N1' (default 9,5)",
     )
+    p_gaps.add_argument(
+        "--sweep",
+        type=parse_sweep,
+        default=None,
+        help="semicolon-separated quadrature sweep settings 'N0,N1;...' evaluated on the same solve",
+    )
     p_gaps.add_argument("--image", default=DEFAULT_IMAGE, help=f"Docker image ({DEFAULT_IMAGE})")
     p_gaps.add_argument("--allow-pull", action="store_true", help="allow pulling Docker image")
 
@@ -983,6 +1258,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--axial-out", type=Path, default=None, help="JSON record list for axial"
     )
     p_analyse.add_argument("--gaps-out", type=Path, default=None, help="JSON record list for gaps")
+    p_analyse.add_argument(
+        "--samples",
+        type=parse_samples,
+        default=None,
+        help="select matching quadrature_sweep setting 'N0,N1' when analysing axial records",
+    )
 
     return parser
 
@@ -1007,6 +1288,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             side_cell_mm=args.side_cell_mm,
             gap_layers=args.gap_layers,
             samples=args.samples,
+            sweep=args.sweep or (),
             image=args.image,
             allow_pull=args.allow_pull,
         )
@@ -1019,6 +1301,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             coil_leg_layers=args.coil_leg_layers,
             coil_plate_layers=args.coil_plate_layers,
             samples=args.samples,
+            sweep=args.sweep or (),
             image=args.image,
             allow_pull=args.allow_pull,
         )
@@ -1029,6 +1312,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             quadrature_out=args.quadrature_out,
             axial_out=args.axial_out,
             gaps_out=args.gaps_out,
+            samples=args.samples,
         )
     parser.error(f"unknown command: {args.command}")
     return 2

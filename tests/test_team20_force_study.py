@@ -11,8 +11,9 @@ from typing import Any
 
 import pytest
 
+import magwave.engines.elmer.force as elmer_force
 from magwave.cases import Case
-from magwave.engines.elmer.force import pole_force_box
+from magwave.engines.elmer.force import ForceReport, pole_force_box
 from magwave.engines.elmer.mesh import write_assembly_mesh
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -532,3 +533,339 @@ def test_tool_cli_help_and_helpers() -> None:
     assert "TEAM 20 Round-3 Study [axial]: ax17" in block
     assert "82680 hexes, 88560 nodes" in block
     assert "z_min  = -63.000000 N" in block
+
+
+def test_parse_sweep_and_build_sweep_entries() -> None:
+    """parse_sweep validates, deduplicates, and rejects malformed inputs; entries sort by n0*n1."""
+    assert round3.parse_sweep(None) == ()
+    assert round3.parse_sweep("") == ()
+    assert round3.parse_sweep("   ") == ()
+    assert round3.parse_sweep("9,5; 17,9 ;33,17;65,33") == (
+        (9, 5),
+        (17, 9),
+        (33, 17),
+        (65, 33),
+    )
+
+    with pytest.raises(argparse.ArgumentTypeError, match="duplicate"):
+        round3.parse_sweep("9,5;17,9;9,5")
+
+    for bad in ("9,5;;17,9", "9,5;", ";9,5", "9", "2,5;9,5", "a,b", "9,5,1"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            round3.parse_sweep(bad)
+
+    entries = round3.build_sweep_entries(
+        {
+            (17, 9): {
+                "samples": [17, 9],
+                "force_z": -68.0,
+                "force_n": [0.1, 0.2, -68.0],
+                "force_refined_z": -67.5,
+                "quadrature_rel_delta": 0.007,
+            },
+            (9, 5): {
+                "samples": [9, 5],
+                "force_z": -72.0,
+                "force_n": [0.0, 0.0, -72.0],
+                "force_refined_z": -70.0,
+                "quadrature_rel_delta": 0.028,
+            },
+            (5, 9): {
+                "samples": [5, 9],
+                "force_z": -71.0,
+                "force_n": [0.0, 0.0, -71.0],
+                "force_refined_z": -70.0,
+                "quadrature_rel_delta": 0.014,
+            },
+        }
+    )
+    assert [entry["samples"] for entry in entries] == [[5, 9], [9, 5], [17, 9]]
+
+
+def test_select_record_force_and_analyse_axial_with_samples(tmp_path: Path) -> None:
+    """select_record_force and analyse_axial --samples switch to sweep values or fall back."""
+    sweep_rec: dict[str, Any] = {
+        "study": "axial",
+        "tag": "ax16",
+        "axial_cells": 16,
+        "pole_axial_cells": 16,
+        "pole_axial_mean_m": 0.0966 / 16.0,
+        "side_cell_m": 1.75e-3,
+        "gap_layers": 3,
+        "elements": 80560,
+        "nodes": 86300,
+        "wall_time_s": 200.0,
+        "force_z": -64.0,
+        "quadrature_rel_delta": 0.15,
+        "quadrature_sweep": [
+            {
+                "samples": [9, 5],
+                "force_z": -64.0,
+                "force_n": [0.0, 0.0, -64.0],
+                "force_refined_z": -58.0,
+                "quadrature_rel_delta": 0.15,
+            },
+            {
+                "samples": [33, 17],
+                "force_z": -62.0,
+                "force_n": [0.0, 0.0, -62.0],
+                "force_refined_z": -61.8,
+                "quadrature_rel_delta": 0.0032,
+            },
+        ],
+    }
+    assert round3.select_record_force(sweep_rec, None) == (-64.0, 0.15, False)
+    assert round3.select_record_force(sweep_rec, (33, 17)) == (-62.0, 0.0032, True)
+    assert round3.select_record_force(sweep_rec, (129, 65)) == (-64.0, 0.15, False)
+    assert round3.select_record_force({"force_z": -50.0}, (33, 17)) == (-50.0, None, False)
+
+    # Primary values oscillate (-64, -72, -66 -> NOT CLOSED), whereas (33, 17) sweep is
+    # exact 2nd-order (-62, -56, -54.5 -> F_extrap = -54.0 N -> VERDICT: CLOSED).
+    axial_recs = [
+        sweep_rec,
+        {
+            **sweep_rec,
+            "tag": "ax32",
+            "axial_cells": 32,
+            "pole_axial_cells": 32,
+            "pole_axial_mean_m": 0.0966 / 32.0,
+            "elements": 114480,
+            "nodes": 121700,
+            "wall_time_s": 400.0,
+            "force_z": -72.0,
+            "quadrature_rel_delta": 0.12,
+            "quadrature_sweep": [
+                {
+                    "samples": [33, 17],
+                    "force_z": -56.0,
+                    "force_n": [0.0, 0.0, -56.0],
+                    "force_refined_z": -55.9,
+                    "quadrature_rel_delta": 0.0018,
+                },
+            ],
+        },
+        {
+            **sweep_rec,
+            "tag": "ax64",
+            "axial_cells": 64,
+            "pole_axial_cells": 64,
+            "pole_axial_mean_m": 0.0966 / 64.0,
+            "elements": 182320,
+            "nodes": 192600,
+            "wall_time_s": 800.0,
+            "force_z": -66.0,
+            "quadrature_rel_delta": 0.10,
+            "quadrature_sweep": [
+                {
+                    "samples": [33, 17],
+                    "force_z": -54.5,
+                    "force_n": [0.0, 0.0, -54.5],
+                    "force_refined_z": -54.45,
+                    "quadrature_rel_delta": 0.0009,
+                },
+            ],
+        },
+    ]
+
+    out_primary = round3.analyse_axial(axial_recs)
+    assert "VERDICT: NOT CLOSED" in out_primary
+    assert "Available quadrature sweep per rung" in out_primary
+    assert "| ax16 | (33, 17) | 561 | -62.000000 | 0.3200% |" in out_primary
+
+    out_33x17 = round3.analyse_axial(axial_recs, samples=(33, 17))
+    assert (
+        "Note: using quadrature_sweep values for samples=(33, 17) for all 3 rung(s)." in out_33x17
+    )
+    assert "VERDICT: CLOSED" in out_33x17
+    assert "|Fz_extrap| = 54.000000 N" in out_33x17
+
+    out_missing = round3.analyse_axial(axial_recs, samples=(129, 65))
+    assert (
+        "Note: samples=(129, 65) not found in quadrature_sweep; falling back to primary force_z"
+        in out_missing
+    )
+    assert "VERDICT: NOT CLOSED" in out_missing
+
+    out_single = round3.analyse_axial([sweep_rec], samples=(33, 17))
+    assert "Available quadrature sweep per rung" in out_single
+    assert "| ax16 | (33, 17) | 561 | -62.000000 | 0.3200% |" in out_single
+    assert "need at least 3 rungs" in out_single
+
+    axial_path = tmp_path / "axial_sweep.json"
+    axial_path.write_text(json.dumps(axial_recs), encoding="utf-8")
+    tool = str(TOOLS_DIR / "team20_force_round3.py")
+    for kind in ("axial", "all"):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                tool,
+                "analyse",
+                "--kind",
+                kind,
+                "--out",
+                str(axial_path),
+                "--samples",
+                "33,17",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "VERDICT: CLOSED" in proc.stdout
+        assert "Available quadrature sweep per rung" in proc.stdout
+
+
+def test_run_with_force_sweep_monkeypatch_and_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    """run_with_force_sweep evaluates every setting once, returns primary rep, and restores box_force."""
+    seen_calls: list[tuple[int, int]] = []
+
+    def fake_box_force(
+        axis_lines: Any,
+        b_nodal: Any,
+        box: Any,
+        *,
+        samples: tuple[int, int] = (9, 5),
+        mu_at: Any = None,
+        refine: bool = True,
+        **kwargs: Any,
+    ) -> ForceReport:
+        del axis_lines, b_nodal, mu_at, refine, kwargs
+        seen_calls.append((int(samples[0]), int(samples[1])))
+        fz = -float(samples[0] + samples[1])
+        fz_ref = fz + 0.5
+        return ForceReport(
+            force_n=(0.1, -0.2, fz),
+            force_z=fz,
+            faces=(),
+            box=box,
+            samples=samples,
+            samples_refined=(2 * samples[0] - 1, 2 * samples[1] - 1),
+            force_refined_n=(0.1, -0.2, fz_ref),
+            quadrature_rel_delta=abs(fz - fz_ref) / abs(fz_ref),
+            mu_model="fake",
+        )
+
+    monkeypatch.setattr(elmer_force, "box_force", fake_box_force)
+
+    class FakeEngine:
+        def __init__(self, *, fail: bool = False) -> None:
+            self.fail = fail
+
+        def solve_with_report(
+            self,
+            case: Case,
+            *,
+            force_box: Any,
+            force_samples: tuple[int, int],
+        ) -> tuple[object, dict[str, Any]]:
+            del case
+            if self.fail:
+                raise RuntimeError("boom")
+            from magwave.engines.elmer.force import box_force
+
+            rep = box_force(
+                {"x": [0.0, 1.0], "y": [0.0, 1.0], "z": [0.0, 1.0]},
+                None,
+                force_box,
+                samples=force_samples,
+                refine=True,
+            )
+            return object(), {
+                "force": {
+                    "force_n": list(rep.force_n),
+                    "force_z": float(rep.force_z),
+                    "samples": list(rep.samples),
+                    "force_refined_z": float(rep.force_refined_n[2]),
+                    "quadrature_rel_delta": float(rep.quadrature_rel_delta),
+                }
+            }
+
+    case = _load_team20_case()
+    assert case.assembly is not None
+    box = pole_force_box(case.assembly)
+
+    rep, sweep_entries = round3.run_with_force_sweep(
+        FakeEngine(),
+        case,
+        box,
+        samples=(17, 9),
+        sweep=((33, 17), (9, 5), (17, 9)),
+    )
+    assert elmer_force.box_force is fake_box_force
+    assert len(seen_calls) == 3
+    assert set(seen_calls) == {(9, 5), (17, 9), (33, 17)}
+    assert rep["force"]["samples"] == [17, 9]
+    assert rep["force"]["force_z"] == pytest.approx(-26.0)
+    assert [entry["samples"] for entry in sweep_entries] == [[9, 5], [17, 9], [33, 17]]
+    for entry in sweep_entries:
+        assert set(entry.keys()) == {
+            "samples",
+            "force_z",
+            "force_n",
+            "force_refined_z",
+            "quadrature_rel_delta",
+        }
+
+    with pytest.raises(RuntimeError, match="boom"):
+        round3.run_with_force_sweep(
+            FakeEngine(fail=True),
+            case,
+            box,
+            samples=(17, 9),
+            sweep=((33, 17),),
+        )
+    assert elmer_force.box_force is fake_box_force
+
+    seen_calls.clear()
+    rep_no_sweep, empty_entries = round3.run_with_force_sweep(
+        FakeEngine(),
+        case,
+        box,
+        samples=(9, 5),
+        sweep=(),
+    )
+    assert seen_calls == [(9, 5)]
+    assert empty_entries == []
+    assert rep_no_sweep["force"]["force_z"] == pytest.approx(-14.0)
+
+
+def test_cli_parser_sweep_and_samples_flags() -> None:
+    """build_parser accepts --sweep on axial/gaps and --samples on analyse."""
+    parser = round3.build_parser()
+
+    ax_default = parser.parse_args(
+        ["axial", "--tag", "ax17", "--axial-cells", "17", "--out", "o.json"]
+    )
+    assert ax_default.sweep is None
+
+    ax_sweep = parser.parse_args(
+        [
+            "axial",
+            "--tag",
+            "ax17",
+            "--axial-cells",
+            "17",
+            "--out",
+            "o.json",
+            "--sweep",
+            "9,5;17,9;33,17",
+        ]
+    )
+    assert ax_sweep.sweep == ((9, 5), (17, 9), (33, 17))
+
+    gaps_default = parser.parse_args(["gaps", "--tag", "base", "--out", "o.json"])
+    assert gaps_default.sweep is None
+
+    gaps_sweep = parser.parse_args(
+        ["gaps", "--tag", "base", "--out", "o.json", "--sweep", "17,9;33,17"]
+    )
+    assert gaps_sweep.sweep == ((17, 9), (33, 17))
+
+    an_default = parser.parse_args(["analyse", "--kind", "axial", "--out", "o.json"])
+    assert an_default.samples is None
+
+    an_samples = parser.parse_args(
+        ["analyse", "--kind", "axial", "--out", "o.json", "--samples", "33,17"]
+    )
+    assert an_samples.samples == (33, 17)
