@@ -83,6 +83,138 @@ model family at about ±15 %.
   `pole_mean_Bz` oscillates by the same order with less cancellation in the number.
   -- prose-only: a proposed next-step ordering, not a constraint the tree can enforce
 
+## Round 3: quadrature, pole axial refinement and the remaining air gaps measured
+
+Measured 2026-12-17 at 3000 AT on the pinned image (`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`),
+with the surface rule unchanged (`pole_force_box` defaults: 2 mm side and top standoff, 0.8 mm
+bottom standoff, `z_min = 0.0258 m`). Every recorded solve converged (7 to 10 Newton iterations,
+final relative residual 1.151e-06 to 7.292e-06). Records are in `build/team20-round3/` (gitignored)
+and were produced by `tools/team20_force_round3.py`; total recorded solve time is 4936.91 s.
+-- prose-only: measured round-3 study records, not asserted in CI
+
+### Face quadrature on the fixed shipped mesh
+
+Shipped mesh, 68 850 hexes and 74 060 nodes; each row is a separate full solve of the same field
+(7 Newton iterations, final relative residual 4.783e-06, `pole_mean_Bz = -1.744406 T`, 0.3196 %
+from -1.75 T).
+
+| samples per face | samples/face | `Fz` (N) | magnitude (N) | wall (s) | quad rel delta |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| (9, 5) | 45 | -77.221452 | 77.221452 | 163.22 | 3.0380 % |
+| (13, 7) | 91 | -74.627113 | 74.627113 | 176.90 | 6.0433 % |
+| (17, 9) | 153 | -74.944612 | 74.944612 | 163.27 | 8.5729 % |
+| (21, 11) | 231 | -77.306649 | 77.306649 | 163.20 | 5.4665 % |
+| (25, 13) | 325 | -79.427163 | 79.427163 | 163.23 | 2.4952 % |
+| (33, 17) | 561 | -81.972014 | 81.972014 | 163.39 | 0.7928 % |
+
+- **The (17, 9) setting is not quadrature-converged and the sequence is not monotone.** The tool
+  verdict compares (17, 9) with the finest (33, 17) and reads 8.5729 %, above the 5 % gate; the
+  successive relative changes are 3.4764 %, 0.4236 %, 3.0554 %, 2.6698 % and 3.1045 % from
+  (9, 5) through (33, 17). The (33, 17) setting settles against its own refined pair (65, 33) at
+  0.7928 %, and (25, 13) settles at 2.4952 %, so the quadrature needs at least (33, 17) on this
+  mesh. The (9, 5) value used in round 2 is 5.7953 % from (33, 17).
+  -- prose-only: measured in the round-3 quadrature study; the analysis verdict is not asserted in CI
+
+### Pole axial element-size refinement
+
+The round-2 ladder's requested 6 mm pole axial element was not realised by the mesher: the four
+coil boxes exactly span `z = [0.0267, 0.1233]` at a 4 mm size and `write_assembly_mesh` takes the
+minimum exact-box size, so the shipped pole axial spacing is 3.8640 mm (25 cells) regardless of the
+pole's z element size. Round 3 therefore set the axial spacing with a `layer_override` on the
+elementary z interval [0.0267, 0.1233]. The meshes fix the pole x/y size at 1.75 mm and the
+[0.025, 0.0266] clearance at 3 layers. Forces are read at quadrature (97, 49) from a same-solve sweep (the (33, 17) values and analysis are recorded below); every rung's sweep is listed below.
+
+| tag | axial cells | pole dz (mm) | hexes | nodes | wall (s) | `Fz` (N) | magnitude (N) | error vs 54.4 N | quad rel delta | `pole_mean_Bz` (T) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ax17 | 17 | 5.6824 | 82 680 | 88 560 | 317.13 | -71.619770 | 71.619770 | 31.65 % | 1.2406 % | -1.856865 |
+| ax33 | 33 | 2.9273 | 116 600 | 123 984 | 584.88 | -71.894361 | 71.894361 | 32.16 % | 1.3889 % | -1.858394 |
+| ax65 | 65 | 1.4862 | 184 440 | 194 832 | 1042.13 | -72.287136 | 72.287136 | 32.88 % | 1.8649 % | -1.859018 |
+
+- **The axial ladder does not converge at either quadrature.** At (33, 17) the three rungs read -78.766164, -76.168685 and -74.122395 N; successive differences (coarse minus fine) are -2.597479 N (ax17 to ax33) and -2.046290 N (ax33 to ax65), the convergence ratio is 1.269361, the spacing ratio is r_h = 1.969697 (h1/h2 = 1.941176), the observed order is p = 0.351852, and the Richardson estimate is Fz_extrap = -66.525552 N, 22.2896 % from 54.4 N (finest discretisation error 11.4194 %, Grid Convergence Index 14.2743 %): NOT CLOSED. At (97, 49) the rungs read -71.619770, -71.894361 and -72.287136 N; successive differences are +0.274590 N and +0.392776 N, the convergence ratio is 0.699102, not greater than one, so the differences grow rather than contract, there is no observed order and no Richardson estimate. The force gate stays open and unchanged.
+  -- prose-only: measured round-3 axial ladder; no closing condition is met
+
+Same-solve quadrature sweep `Fz` (N), with the `quadrature_rel_delta` of each setting in
+parentheses:
+
+| tag | (9,5) | (13,7) | (17,9) | (21,11) | (25,13) | (33,17) | (49,25) | (65,33) | (97,49) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ax17 | -63.897192 (6.7230 %) | -57.204709 (12.8537 %) | -59.871989 (23.9877 %) | -63.427853 (23.9562 %) | -65.642165 (22.6814 %) | -78.766164 (14.8357 %) | -84.898310 (18.5403 %) | -68.590313 (4.6962 %) | -71.619770 (1.2406 %) |
+| ax33 | -62.251231 (0.5344 %) | -65.100910 (12.3924 %) | -61.920314 (18.7063 %) | -58.971296 (30.5015 %) | -57.922894 (33.0081 %) | -76.168685 (10.6596 %) | -86.462556 (20.2633 %) | -68.831515 (4.5746 %) | -71.894361 (1.3889 %) |
+| ax65 | -63.434249 (4.9690 %) | -62.234778 (8.2894 %) | -66.751083 (9.9448 %) | -62.288807 (23.6914 %) | -57.470792 (33.2826 %) | -74.122395 (6.9812 %) | -86.140659 (19.1646 %) | -69.285414 (4.5234 %) | -72.287136 (1.8649 %) |
+
+`pole_mean_Bz` errors vs -1.75 T for ax17, ax33 and ax65 are 6.1066 %, 6.1939 % and 6.2296 %.
+
+### The remaining one-layer air gaps
+
+Baseline is the resolved-clearance mesh (pole x/y 1.75 mm, 3 clearance layers, axial 25 cells,
+99 640 hexes) with no extra gap overrides. `leg3` puts 3 cells across both 1 mm coil-to-leg x
+intervals [-0.0385, -0.0375] and [0.0375, 0.0385]. `plate3` puts 3 cells across the 1.7 mm top
+coil-to-plate z interval [0.1233, 0.125]; the bottom 1.7 mm coil-to-plate gap is already split by
+the clearance override [0.025, 0.0266] (3 layers) plus the 0.1 mm pole-to-coil band
+[0.0266, 0.0267], and [0.025, 0.0267] is not an elementary interval. `both3` applies both.
+
+| tag | coil-leg layers | coil-plate layers | hexes | nodes | wall (s) | `Fz` (N) | magnitude (N) | error vs 54.4 N | quad rel delta | `pole_mean_Bz` (T) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| gap_base | 0 | 0 | 99 640 | 106 272 | 508.01 | -71.758964 | 71.758964 | 31.91 % | 1.3654 % | -1.857908 |
+| leg3 | 3 | 0 | 107 160 | 114 144 | 536.56 | -70.550912 | 70.550912 | 29.69 % | 1.3917 % | -1.861381 |
+| plate3 | 0 | 3 | 103 880 | 110 700 | 510.31 | -70.625234 | 70.625234 | 29.82 % | 3.7513 % | -1.857921 |
+| both3 | 3 | 3 | 111 720 | 118 900 | 444.69 | -69.429263 | 69.429263 | 27.63 % | 3.8007 % | -1.861395 |
+
+- **Taking both remaining gaps out moves `Fz` by 3.2466 % and leaves it 27.63 % high.** Incremental
+  changes at (97, 49): baseline to leg3 +1.208052 N (+1.6835 %), baseline to plate3 +1.133730 N
+  (+1.5799 %), leg3 to both3 +1.121649 N (+1.5898 %), plate3 to both3 +1.195971 N (+1.6934 %),
+  baseline to both3 +2.329701 N (+3.2466 %). `pole_mean_Bz` errors vs -1.75 T are 6.1662 %,
+  6.3646 %, 6.1669 % and 6.3655 %.
+  -- prose-only: measured round-3 air-gap ladder; not asserted in CI
+
+Same-solve quadrature sweep `Fz` (N), with the `quadrature_rel_delta` of each setting in
+parentheses:
+
+| tag | (9,5) | (13,7) | (17,9) | (21,11) | (25,13) | (33,17) | (49,25) | (65,33) | (97,49) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| gap_base | -63.675594 (7.5589 %) | -63.487742 (4.3750 %) | -59.200689 (24.5594 %) | -58.089211 (31.4363 %) | -60.826584 (28.9867 %) | -78.473264 (14.4056 %) | -85.655165 (19.3651 %) | -68.592154 (4.8853 %) | -71.758964 (1.3654 %) |
+| leg3 | -62.492052 (7.6741 %) | -62.334306 (4.4982 %) | -58.038164 (24.8613 %) | -56.924587 (31.7560 %) | -59.651090 (29.2387 %) | -77.241354 (14.6018 %) | -84.298994 (19.4868 %) | -67.399769 (4.9217 %) | -70.550912 (1.3917 %) |
+| plate3 | -63.059063 (1.6227 %) | -61.858681 (6.6733 %) | -62.052128 (9.9960 %) | -62.726114 (13.0412 %) | -66.281864 (25.5825 %) | -68.943707 (0.9124 %) | -89.067522 (26.1129 %) | -69.578517 (1.1161 %) | -70.625234 (3.7513 %) |
+| both3 | -61.875635 (1.6162 %) | -60.702387 (6.7544 %) | -60.891510 (10.1423 %) | -61.558775 (13.2016 %) | -65.099456 (25.7551 %) | -67.764343 (0.9070 %) | -87.682061 (26.2898 %) | -68.384559 (1.1219 %) | -69.429263 (3.8007 %) |
+
+- **No closing condition is met and the strict `xfail` stays.** Quadrature needs at least
+  (33, 17) on the shipped mesh and only settles at (65, 33)/(97, 49) on the resolved-clearance
+  meshes (self-deltas 4.5-4.9 % and 1.2-1.9 %); the axial ladder differences grow (ratio 0.699102);
+  and the best measured force, -69.429263 N on 111 720 hexes at (97, 49), is still 27.63 % high.
+  The 5 % assertion and `test_team20_force_gate_at_3000at` are untouched.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **The field gate is not re-baselined.** Every round-3 mesh reads `pole_mean_Bz` between
+  -1.856865 T and -1.861395 T, 6.11 % to 6.37 % from -1.75 T, consistent with the round-2
+  mesh sensitivity finding.
+  -- prose-only: measured on the round-3 meshes, not asserted in CI
+- **The updated next step is the saturated operating point and an independent force estimator.**
+  Step 4 of the ADR ordering (the saturated operating point) was not reached in this round. The
+  quadrature sweep on every resolved-clearance mesh swings by 20 % to 30 % between nearby sample
+  densities before settling at (97, 49), and the axial differences grow, so further maxwell-stress
+  mesh refinement alone is not supported; cross-check the force with a virtual-work or coenergy
+  estimator on the fixed mesh before spending more solve time, and report the saturated point
+  `pole_mean_Bz` stability with it.
+  -- prose-only: proposed next step, not a constraint the tree can enforce
+
+Round-3 commands (each run from the repository root; records append to the JSON lists):
+
+```bash
+python tools/team20_force_round3.py quadrature --samples 9,5 --out build/team20-round3/quadrature.json
+python tools/team20_force_round3.py quadrature --samples 13,7 --out build/team20-round3/quadrature.json
+python tools/team20_force_round3.py quadrature --samples 17,9 --out build/team20-round3/quadrature.json
+python tools/team20_force_round3.py quadrature --samples 21,11 --out build/team20-round3/quadrature.json
+python tools/team20_force_round3.py quadrature --samples 25,13 --out build/team20-round3/quadrature.json
+python tools/team20_force_round3.py quadrature --samples 33,17 --out build/team20-round3/quadrature.json
+python tools/team20_force_round3.py axial --tag ax17 --axial-cells 17 --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17;49,25;65,33;97,49" --out build/team20-round3/axial.json
+python tools/team20_force_round3.py axial --tag ax33 --axial-cells 33 --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17;49,25;65,33;97,49" --out build/team20-round3/axial.json
+python tools/team20_force_round3.py axial --tag ax65 --axial-cells 65 --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17;49,25;65,33;97,49" --out build/team20-round3/axial.json
+python tools/team20_force_round3.py gaps --tag gap_base --coil-leg-layers 0 --coil-plate-layers 0 --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17;49,25;65,33;97,49" --out build/team20-round3/gaps.json
+python tools/team20_force_round3.py gaps --tag leg3 --coil-leg-layers 3 --coil-plate-layers 0 --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17;49,25;65,33;97,49" --out build/team20-round3/gaps.json
+python tools/team20_force_round3.py gaps --tag plate3 --coil-leg-layers 0 --coil-plate-layers 3 --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17;49,25;65,33;97,49" --out build/team20-round3/gaps.json
+python tools/team20_force_round3.py gaps --tag both3 --coil-leg-layers 3 --coil-plate-layers 3 --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17;49,25;65,33;97,49" --out build/team20-round3/gaps.json
+python tools/team20_force_round3.py analyse --kind all --quadrature-out build/team20-round3/quadrature.json --axial-out build/team20-round3/axial.json --gaps-out build/team20-round3/gaps.json --samples 97,49
+```
+
 ## Consequences
 
 - The surface now sits in a resolved air layer on all six faces in every ladder rung, and the force
