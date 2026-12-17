@@ -26,6 +26,7 @@ from magwave.cases import Case
 from magwave.engines import Fem2dEngine, MagpylibEngine
 from magwave.gui import (
     IMPLEMENTED_VISUALS,
+    ISO_AUTO_PERCENTILE,
     MainWindow,
     _unimplemented_visuals_notice,
 )
@@ -240,3 +241,106 @@ def test_default_slice_point_budget_and_timing(qtbot) -> None:
     median_ms = float(np.median(elapsed_ms))
     print(f"default slice sample median: {median_ms:.2f} ms ({len(pts)} pts)")
     assert median_ms <= 100.0
+
+
+def test_iso_auto_value_is_90th_percentile_of_volume_samples(qtbot) -> None:
+    case = CORPUS["cylinder_axis_Bz"]
+    window = MainWindow(case)
+    qtbot.addWidget(window)
+
+    assert window.iso_value_spin.value() == 0.0
+    window.iso_checkbox.setChecked(True)
+    _pump()
+
+    vp = window.viewport
+    assert vp.volume_values is not None
+    finite = vp.volume_values[np.isfinite(vp.volume_values)]
+    assert len(finite) > 0
+    assert ISO_AUTO_PERCENTILE == 90.0
+
+    expected_auto = float(np.percentile(finite, ISO_AUTO_PERCENTILE))
+    assert vp.iso_value == pytest.approx(expected_auto, rel=0.0, abs=1e-12)
+    assert float(np.min(finite)) < vp.iso_value < float(np.max(finite))
+    assert isinstance(vp.iso_mesh, pv.PolyData)
+    assert vp.iso_mesh.n_points > 0
+    assert vp.iso_mesh.n_cells > 0
+
+
+def test_iso_auto_on_dipole_is_not_the_six_point_blob(qtbot) -> None:
+    case = Case.from_json(EXAMPLE.read_text(encoding="utf-8"))
+    window = MainWindow(case)
+    qtbot.addWidget(window)
+
+    assert window.iso_value_spin.value() == 0.0
+    window.iso_checkbox.setChecked(True)
+    _pump()
+
+    vp = window.viewport
+    assert vp.volume_values is not None
+    finite = vp.volume_values[np.isfinite(vp.volume_values)]
+    assert len(finite) > 0
+
+    expected_auto = float(np.percentile(finite, ISO_AUTO_PERCENTILE))
+    assert vp.iso_value == pytest.approx(expected_auto, rel=0.0, abs=1e-12)
+    assert float(np.min(finite)) < vp.iso_value < float(np.max(finite))
+    assert vp.iso_mesh is not None
+    print(
+        f"dipole auto iso: value={vp.iso_value:.9g} T "
+        f"points={vp.iso_mesh.n_points} cells={vp.iso_mesh.n_cells}"
+    )
+    assert vp.iso_mesh.n_points >= 100
+    assert vp.iso_mesh.n_cells >= 100
+
+
+def test_iso_user_set_value_is_unchanged(qtbot) -> None:
+    case = CORPUS["cylinder_axis_Bz"]
+    window = MainWindow(case)
+    qtbot.addWidget(window)
+
+    window.iso_checkbox.setChecked(True)
+    _pump()
+
+    vp = window.viewport
+    assert vp.volume_values is not None
+    finite = vp.volume_values[np.isfinite(vp.volume_values)]
+    auto_val = vp.iso_value
+    assert auto_val is not None
+
+    target = round(float(np.percentile(finite, 75.0)), 6)
+    assert float(np.min(finite)) < target < float(np.max(finite))
+    assert abs(target - auto_val) > 1e-6
+
+    window.iso_value_spin.setValue(target)
+    _pump()
+
+    assert vp.iso_value == pytest.approx(target, rel=0.0, abs=1e-9)
+    assert vp.iso_value != pytest.approx(auto_val, rel=0.0, abs=1e-6)
+    assert vp.iso_mesh is not None
+    assert vp.iso_mesh.n_points > 0
+    assert vp.iso_mesh.n_cells > 0
+
+
+def test_render_offscreen_writes_non_flat_png_on_headless_viewport(qtbot, tmp_path: Path) -> None:
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    window = MainWindow(EXAMPLE)
+    qtbot.addWidget(window)
+
+    window.slice_checkbox.setChecked(True)
+    _pump()
+
+    vp = window.viewport
+    assert vp.is_rendering_live is False
+
+    target = tmp_path / "nested" / "slice.png"
+    out = vp.render_offscreen(target)
+    assert out == target.resolve()
+    assert out.is_file()
+    assert out.stat().st_size > 0
+    assert out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert vp.is_rendering_live is False
+    assert "headless" in vp.status_label.text().lower()
+
+    image = pv.read(str(out))
+    pixels = np.asarray(image.point_data["PNGImage"])
+    unique = np.unique(pixels.reshape(-1, pixels.shape[-1]), axis=0)
+    assert unique.shape[0] > 1

@@ -41,6 +41,40 @@ def _capture_widget(widget: Any, path: Path) -> Path:
     return resolved
 
 
+def _png_unique_colours(path: Path) -> int:
+    """Return the number of distinct pixel colours in a PNG file."""
+    import numpy as np
+    import pyvista as pv
+
+    image = pv.read(str(path))
+    pixels = np.asarray(image.point_data["PNGImage"])
+    if pixels.size == 0:
+        return 0
+    if pixels.ndim == 1:
+        return int(np.unique(pixels).size)
+    return int(np.unique(pixels.reshape(-1, pixels.shape[-1]), axis=0).shape[0])
+
+
+def _png_is_flat(path: Path) -> bool:
+    """Return ``True`` when a PNG image has at most one unique pixel colour."""
+    return _png_unique_colours(path) <= 1
+
+
+def _render_offscreen_shot(viewport: Any, path: Path) -> bool:
+    """Render ``viewport`` off-screen to ``path``, reject flat PNGs, and log the artefact."""
+    resolved = viewport.render_offscreen(path)
+    if not resolved.is_file() or resolved.stat().st_size <= 0:
+        print(f"FAIL: offscreen render missing or empty: {resolved}")
+        return False
+    unique_colours = _png_unique_colours(resolved)
+    if unique_colours <= 1 or _png_is_flat(resolved):
+        print(f"FAIL: offscreen render is flat (unique_colours={unique_colours}): {resolved}")
+        return False
+    size = resolved.stat().st_size
+    print(f"render: {resolved} ({size} bytes, unique_colours={unique_colours})")
+    return True
+
+
 def _find_run_button(window: Any, qt_widgets: Any) -> Any | None:
     """Locate the Run button via ``window.run_button`` or widget-tree scan."""
     direct = getattr(window, "run_button", None)
@@ -296,6 +330,10 @@ def run_walkthrough(case_path: Path, shots_dir: Path) -> int:
             f"visual: slice points={len(viewport.slice_values)} max_|B|={max_slice_b:.6g} T "
             f"title={viewport.slice_scalar_bar_title!r}"
         )
+        if not viewport.is_rendering_live and not _render_offscreen_shot(
+            viewport, resolved_shots / "04-slice-render.png"
+        ):
+            return 1
 
         window.streamlines_checkbox.setChecked(True)
         _pump(app, rounds=20)
@@ -311,6 +349,10 @@ def run_walkthrough(case_path: Path, shots_dir: Path) -> int:
             f"visual: streamlines points={viewport.streamline_mesh.n_points} "
             f"lines={viewport.streamline_mesh.n_lines}"
         )
+        if not viewport.is_rendering_live and not _render_offscreen_shot(
+            viewport, resolved_shots / "05-streamlines-render.png"
+        ):
+            return 1
 
         window.iso_checkbox.setChecked(True)
         _pump(app, rounds=20)
@@ -324,6 +366,7 @@ def run_walkthrough(case_path: Path, shots_dir: Path) -> int:
         vmin = float(np.min(finite_vol))
         vmax = float(np.max(finite_vol))
         candidates = [
+            round(float(np.percentile(finite_vol, gui.ISO_AUTO_PERCENTILE)), 9),
             round(0.5 * vmax, 9),
             round(0.25 * vmax, 9),
             round(0.1 * vmax, 9),
@@ -358,6 +401,10 @@ def run_walkthrough(case_path: Path, shots_dir: Path) -> int:
             f"visual: iso value={viewport.iso_value:.6g} T "
             f"points={viewport.iso_mesh.n_points} cells={viewport.iso_mesh.n_cells}"
         )
+        if not viewport.is_rendering_live and not _render_offscreen_shot(
+            viewport, resolved_shots / "06-iso-render.png"
+        ):
+            return 1
 
         checks: list[tuple[str, float, float, float, float, bool]] = []
         for idx, (qty, comp, solved, _raw) in enumerate(probe_rows):
