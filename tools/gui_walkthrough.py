@@ -238,7 +238,7 @@ def run_walkthrough(case_path: Path, shots_dir: Path) -> int:
     import numpy as np
 
     import magwave.gui as gui
-    from magwave.cases import Case
+    from magwave.cases import Case, Dipole
     from magwave.engines import MagpylibEngine
 
     try:
@@ -405,6 +405,92 @@ def run_walkthrough(case_path: Path, shots_dir: Path) -> int:
             viewport, resolved_shots / "06-iso-render.png"
         ):
             return 1
+
+        # FR-061 M8 Phase B: viewport pick-to-select + edit-and-re-run + bit-identical restore
+        pre_edit_rows = probe_rows
+        pick_point = tuple(float(c) for c in case.components[0].center)
+        picked = viewport.handle_pick_point(pick_point)
+        _pump(app, rounds=12)
+        selected_rows = {idx.row() for idx in window.components_table.selectedIndexes()}
+        if (
+            picked != 0
+            or window.selected_component_index != 0
+            or viewport.selected_component_index != 0
+            or window.components_table.currentRow() != 0
+            or 0 not in selected_rows
+        ):
+            print(
+                f"FAIL: select step failed (picked={picked!r}, "
+                f"window.selected={window.selected_component_index!r}, "
+                f"viewport.selected={viewport.selected_component_index!r}, "
+                f"currentRow={window.components_table.currentRow()!r})"
+            )
+            return 1
+        print(
+            f"select: component_index={window.selected_component_index} "
+            f"table_row={window.components_table.currentRow()}"
+        )
+        _capture_widget(window, resolved_shots / "07-selected.png")
+
+        if isinstance(window.case.components[0], Dipole):
+            original_moment = tuple(float(c) for c in window.case.components[0].moment)
+            new_moment = (0.0, 0.0, 2.0)
+            window.param_moment_x.setValue(new_moment[0])
+            window.param_moment_y.setValue(new_moment[1])
+            window.param_moment_z.setValue(new_moment[2])
+            if not window.apply_selected_component_params():
+                print("FAIL: apply_selected_component_params failed for edited dipole moment")
+                return 1
+            _pump(app, rounds=12)
+
+            run_button.click()
+            _pump(app, rounds=40)
+            edited_rows = _read_probe_rows(window, QtWidgets)
+            if not edited_rows or edited_rows[0][2] is None:
+                print("FAIL: no solved probe value after editing dipole moment and clicking Run")
+                return 1
+            edited_val = float(edited_rows[0][2])
+            z_off = float(case.probes[0].point[2] - case.components[0].center[2])
+            expected_edited = 1.0e-7 * (2.0 * new_moment[2]) / (z_off**3)
+            tol_edited = float(case.expected[0].tolerance)
+            err_edited = abs(edited_val - expected_edited)
+            if err_edited > tol_edited:
+                print(
+                    f"FAIL: edited dipole moment={new_moment!r} solved {edited_val!r} vs "
+                    f"expected {expected_edited!r} (abs err {err_edited!r}, tol {tol_edited!r})"
+                )
+                return 1
+            print(
+                f"edit: moment={new_moment!r} solved={edited_val!r} "
+                f"expected={expected_edited!r} abs_err={err_edited!r} tol={tol_edited!r}"
+            )
+            _capture_widget(window, resolved_shots / "08-edit-rerun.png")
+
+            window.param_moment_x.setValue(original_moment[0])
+            window.param_moment_y.setValue(original_moment[1])
+            window.param_moment_z.setValue(original_moment[2])
+            if not window.apply_selected_component_params():
+                print("FAIL: apply_selected_component_params failed when restoring dipole moment")
+                return 1
+            _pump(app, rounds=12)
+
+            run_button.click()
+            _pump(app, rounds=40)
+            restored_rows = _read_probe_rows(window, QtWidgets)
+            if len(restored_rows) != len(pre_edit_rows) or any(
+                r[2] is None or p[2] is None or repr(r[2]) != repr(p[2]) or r[3] != p[3]
+                for r, p in zip(restored_rows, pre_edit_rows, strict=True)
+            ):
+                print(
+                    f"FAIL: restored probe values {restored_rows!r} are not bit-identical to "
+                    f"pre-edit values {pre_edit_rows!r}"
+                )
+                return 1
+            print(
+                f"restore: moment={original_moment!r} solved={restored_rows[0][2]!r} "
+                "bit_identical=True"
+            )
+            probe_rows = restored_rows
 
         checks: list[tuple[str, float, float, float, float, bool]] = []
         for idx, (qty, comp, solved, _raw) in enumerate(probe_rows):
