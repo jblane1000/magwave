@@ -869,3 +869,134 @@ def test_cli_parser_sweep_and_samples_flags() -> None:
         ["analyse", "--kind", "axial", "--out", "o.json", "--samples", "33,17"]
     )
     assert an_samples.samples == (33, 17)
+
+
+def test_analyse_gaps_with_samples_and_cli(tmp_path: Path) -> None:
+    """analyse_gaps and CLI `analyse --kind gaps --samples` select sweep values or fall back."""
+    base_rec: dict[str, Any] = {
+        "study": "gaps",
+        "tag": "gap_base",
+        "coil_leg_layers": 0,
+        "coil_plate_layers": 0,
+        "elements": 99640,
+        "wall_time_s": 500.0,
+        "force_z": -80.0,
+        "quadrature_rel_delta": 0.144,
+        "quadrature_sweep": [
+            {
+                "samples": [33, 17],
+                "force_z": -78.4,
+                "force_n": [0.0, 0.0, -78.4],
+                "force_refined_z": -70.0,
+                "quadrature_rel_delta": 0.12,
+            },
+            {
+                "samples": [97, 49],
+                "force_z": -72.0,
+                "force_n": [0.0, 0.0, -72.0],
+                "force_refined_z": -71.0,
+                "quadrature_rel_delta": 0.0136,
+            },
+        ],
+    }
+    leg_rec: dict[str, Any] = {
+        "study": "gaps",
+        "tag": "leg3",
+        "coil_leg_layers": 3,
+        "coil_plate_layers": 0,
+        "elements": 107160,
+        "wall_time_s": 530.0,
+        "force_z": -76.0,
+        "quadrature_rel_delta": 0.146,
+        "quadrature_sweep": [
+            {
+                "samples": [97, 49],
+                "force_z": -70.2,
+                "force_n": [0.0, 0.0, -70.2],
+                "force_refined_z": -69.2,
+                "quadrature_rel_delta": 0.0139,
+            },
+        ],
+    }
+    gaps_recs = [leg_rec, base_rec]
+
+    out_primary = round3.analyse_gaps(gaps_recs)
+    assert "Note:" not in out_primary
+    assert "| quad_rel_delta |" in out_primary
+    assert "| gap_base | 0 | 0 | 99640 | 500.00 | -80.000000 | 80.000000 |" in out_primary
+    assert "| 14.4000% | baseline |" in out_primary
+    assert "| leg3 | 3 | 0 | 107160 | 530.00 | -76.000000 | 76.000000 |" in out_primary
+    assert "| 14.6000% | +5.0000% |" in out_primary
+    assert "gap_base -> leg3: dF = +4.000000 N (+5.0000%)" in out_primary
+
+    out_97x49 = round3.analyse_gaps(gaps_recs, samples=(97, 49))
+    assert (
+        "Note: using quadrature_sweep values for samples=(97, 49) for all 2 rung(s)." in out_97x49
+    )
+    assert "| gap_base | 0 | 0 | 99640 | 500.00 | -72.000000 | 72.000000 |" in out_97x49
+    assert "| 1.3600% | baseline |" in out_97x49
+    assert "| leg3 | 3 | 0 | 107160 | 530.00 | -70.200000 | 70.200000 |" in out_97x49
+    assert "| 1.3900% | +2.5000% |" in out_97x49
+    assert "gap_base -> leg3: dF = +1.800000 N (+2.5000%)" in out_97x49
+
+    leg_no_97x49 = {**leg_rec, "quadrature_sweep": []}
+    out_partial = round3.analyse_gaps([base_rec, leg_no_97x49], samples=(97, 49))
+    assert (
+        "Note: using quadrature_sweep values for samples=(97, 49) on 1/2 rung(s); "
+        "falling back to primary force_z for: leg3." in out_partial
+    )
+    assert "| gap_base | 0 | 0 | 99640 | 500.00 | -72.000000 |" in out_partial
+    assert "| leg3 | 3 | 0 | 107160 | 530.00 | -76.000000 |" in out_partial
+
+    out_missing = round3.analyse_gaps(gaps_recs, samples=(129, 65))
+    assert (
+        "Note: samples=(129, 65) not found in quadrature_sweep; "
+        "falling back to primary force_z for all rungs." in out_missing
+    )
+    assert "| gap_base | 0 | 0 | 99640 | 500.00 | -80.000000 |" in out_missing
+
+    gaps_path = tmp_path / "gaps_sweep.json"
+    gaps_path.write_text(json.dumps(gaps_recs), encoding="utf-8")
+    tool = str(TOOLS_DIR / "team20_force_round3.py")
+
+    for kind in ("gaps", "all"):
+        proc_sweep = subprocess.run(
+            [
+                sys.executable,
+                tool,
+                "analyse",
+                "--kind",
+                kind,
+                "--out",
+                str(gaps_path),
+                "--samples",
+                "97,49",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_sweep.returncode == 0, proc_sweep.stderr
+        assert "Note: using quadrature_sweep values for samples=(97, 49)" in proc_sweep.stdout
+        assert "-72.000000" in proc_sweep.stdout
+        assert "1.3600%" in proc_sweep.stdout
+        assert "gap_base -> leg3: dF = +1.800000 N (+2.5000%)" in proc_sweep.stdout
+
+    proc_primary = subprocess.run(
+        [
+            sys.executable,
+            tool,
+            "analyse",
+            "--kind",
+            "gaps",
+            "--out",
+            str(gaps_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_primary.returncode == 0, proc_primary.stderr
+    assert "Note:" not in proc_primary.stdout
+    assert "-80.000000" in proc_primary.stdout
+    assert "gap_base -> leg3: dF = +4.000000 N (+5.0000%)" in proc_primary.stdout

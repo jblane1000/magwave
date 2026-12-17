@@ -850,6 +850,38 @@ def select_record_force(
     )
 
 
+def _sweep_selection_note(
+    ordered: Sequence[Mapping[str, Any]],
+    selected: Sequence[tuple[float, float | None, bool]],
+    samples: tuple[int, int] | None,
+) -> str | None:
+    """Return a status note describing sweep vs primary ``force_z`` selection."""
+    if samples is None:
+        return None
+    target = (int(samples[0]), int(samples[1]))
+    sweep_hits = sum(1 for _fz, _qd, from_sweep in selected if from_sweep)
+    if sweep_hits == len(ordered):
+        return (
+            f"Note: using quadrature_sweep values for samples=({target[0]}, {target[1]}) "
+            f"for all {len(ordered)} rung(s)."
+        )
+    if sweep_hits > 0:
+        fallback_tags = [
+            str(rec["tag"])
+            for rec, (_fz, _qd, from_sweep) in zip(ordered, selected, strict=True)
+            if not from_sweep
+        ]
+        return (
+            f"Note: using quadrature_sweep values for samples=({target[0]}, {target[1]}) "
+            f"on {sweep_hits}/{len(ordered)} rung(s); falling back to primary force_z for: "
+            f"{', '.join(fallback_tags)}."
+        )
+    return (
+        f"Note: samples=({target[0]}, {target[1]}) not found in quadrature_sweep; "
+        "falling back to primary force_z for all rungs."
+    )
+
+
 def analyse_axial(
     records: Sequence[Mapping[str, Any]],
     samples: tuple[int, int] | None = None,
@@ -862,30 +894,9 @@ def analyse_axial(
     selected = [select_record_force(rec, samples) for rec in ordered]
 
     lines = ["## Pole axial refinement study"]
-    if samples is not None:
-        target = (int(samples[0]), int(samples[1]))
-        sweep_hits = sum(1 for _fz, _qd, from_sweep in selected if from_sweep)
-        if sweep_hits == len(ordered):
-            lines.append(
-                f"Note: using quadrature_sweep values for samples=({target[0]}, {target[1]}) "
-                f"for all {len(ordered)} rung(s)."
-            )
-        elif sweep_hits > 0:
-            fallback_tags = [
-                str(rec["tag"])
-                for rec, (_fz, _qd, from_sweep) in zip(ordered, selected, strict=True)
-                if not from_sweep
-            ]
-            lines.append(
-                f"Note: using quadrature_sweep values for samples=({target[0]}, {target[1]}) "
-                f"on {sweep_hits}/{len(ordered)} rung(s); falling back to primary force_z for: "
-                f"{', '.join(fallback_tags)}."
-            )
-        else:
-            lines.append(
-                f"Note: samples=({target[0]}, {target[1]}) not found in quadrature_sweep; "
-                "falling back to primary force_z for all rungs."
-            )
+    note = _sweep_selection_note(ordered, selected, samples)
+    if note is not None:
+        lines.append(note)
 
     lines.extend(
         [
@@ -1012,7 +1023,10 @@ def analyse_axial(
     return "\n".join(lines)
 
 
-def analyse_gaps(records: Sequence[Mapping[str, Any]]) -> str:
+def analyse_gaps(
+    records: Sequence[Mapping[str, Any]],
+    samples: tuple[int, int] | None = None,
+) -> str:
     """Sort air-gap refinement records baseline -> +coil-leg -> +coil-plate and report deltas."""
     if not records:
         return "GAPS STUDY: record list contains no records"
@@ -1027,24 +1041,31 @@ def analyse_gaps(records: Sequence[Mapping[str, Any]]) -> str:
             str(rec["tag"]),
         ),
     )
+    selected = [select_record_force(rec, samples) for rec in ordered]
 
-    lines = [
-        "## Remaining air-gap study",
-        (
-            "| tag | coil-leg layers | coil-plate layers | hexes | wall (s) | "
-            "Fz (N) | |Fz| (N) | err vs 54.4 N | rel change vs prev |"
-        ),
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
+    lines = ["## Remaining air-gap study"]
+    note = _sweep_selection_note(ordered, selected, samples)
+    if note is not None:
+        lines.append(note)
+
+    lines.extend(
+        [
+            (
+                "| tag | coil-leg layers | coil-plate layers | hexes | wall (s) | "
+                "Fz (N) | |Fz| (N) | err vs 54.4 N | quad_rel_delta | rel change vs prev |"
+            ),
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
 
     prev_fz: float | None = None
     prev_tag: str | None = None
     step_lines: list[str] = []
-    for rec in ordered:
+    for rec, (fz, q_delta, _from_sweep) in zip(ordered, selected, strict=True):
         cl = int(rec["coil_leg_layers"])
         cp = int(rec["coil_plate_layers"])
-        fz = float(rec["force_z"])
         err_meas = abs(abs(fz) - MEASURED_FZ_MAG) / MEASURED_FZ_MAG
+        q_str = f"{float(q_delta):.4%}" if q_delta is not None else "n/a"
         if prev_fz is None or prev_tag is None:
             rel_str = "baseline"
         else:
@@ -1058,7 +1079,7 @@ def analyse_gaps(records: Sequence[Mapping[str, Any]]) -> str:
         lines.append(
             f"| {rec['tag']} | {cl} | {cp} | {int(rec['elements'])} | "
             f"{float(rec['wall_time_s']):.2f} | {fz:+.6f} | {abs(fz):.6f} | "
-            f"{err_meas:.2%} | {rel_str} |"
+            f"{err_meas:.2%} | {q_str} | {rel_str} |"
         )
 
     if step_lines:
@@ -1126,7 +1147,7 @@ def run_analyse(
         elif k == "axial":
             sections.append(analyse_axial(recs, samples=samples))
         else:
-            sections.append(analyse_gaps(recs))
+            sections.append(analyse_gaps(recs, samples=samples))
 
     if not sections:
         if out_path is None and not any(kind_paths.values()):
@@ -1262,7 +1283,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--samples",
         type=parse_samples,
         default=None,
-        help="select matching quadrature_sweep setting 'N0,N1' when analysing axial records",
+        help="select matching quadrature_sweep setting 'N0,N1' when analysing axial or gaps records",
     )
 
     return parser
