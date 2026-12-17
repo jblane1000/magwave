@@ -11,7 +11,7 @@ import copy
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -73,6 +73,17 @@ _ALL_VISUAL_LAYERS: tuple[tuple[str, str], ...] = (
 )
 IMPLEMENTED_VISUALS: frozenset[str] = frozenset({"slice", "streamlines", "iso_surfaces"})
 ISO_AUTO_PERCENTILE: float = 90.0
+
+_DEFAULT_COMPONENT_COLOR: str = "steelblue"
+_DEFAULT_COMPONENT_OPACITY: float = 0.45
+_SELECTED_COMPONENT_COLOR: str = "orangered"
+_SELECTED_COMPONENT_OPACITY: float = 0.85
+_OPEN_MESH_PICK_TOL_FRACTION: float = 0.05
+_EDITABLE_COMPONENT_FIELDS: dict[type[Any], frozenset[str]] = {
+    Dipole: frozenset({"moment", "center"}),
+    Magnet: frozenset({"br", "center"}),
+    Coil: frozenset({"current", "turns", "center"}),
+}
 
 
 def _unimplemented_visuals_notice(
@@ -413,6 +424,168 @@ def _component_mesh(pv: Any, component: Any) -> Any:
     return pv.Sphere(radius=0.03, center=component.center)
 
 
+def _closest_point_distance(mesh: Any, pt: np.ndarray) -> float | None:
+    """Return Euclidean distance from ``pt`` to the closest point on ``mesh``."""
+    query = tuple(float(coord) for coord in pt)
+    if hasattr(mesh, "find_closest_cell"):
+        cell_id, closest = mesh.find_closest_cell(query, return_closest_point=True)
+        if cell_id >= 0:
+            return float(np.linalg.norm(pt - np.asarray(closest, dtype=float)))
+    if hasattr(mesh, "find_closest_point") and hasattr(mesh, "points"):
+        closest_idx = int(mesh.find_closest_point(query))
+        if 0 <= closest_idx < len(mesh.points):
+            closest_pt = np.asarray(mesh.points[closest_idx], dtype=float)
+            return float(np.linalg.norm(pt - closest_pt))
+    return None
+
+
+def pick_component(
+    component_meshes: Sequence[tuple[str, Any]],
+    point: Sequence[float],
+) -> int | None:
+    """Return the index of the component mesh containing ``point``, else ``None``.
+
+    Pure function of ``component_meshes`` and ``point`` (no Qt or GL picking state).
+    For closed solid meshes, containment is checked via ``find_contains`` (when present)
+    or ``select_interior_points(..., check_surface=True)`` on a cleaned closed surface,
+    with a tight surface tolerance. For open/thin meshes (such as circular coil loops or
+    uncapped solenoids), a deterministic closest-point fallback matches points within
+    ``_OPEN_MESH_PICK_TOL_FRACTION`` (5%) of the mesh bounding-box diagonal.
+    """
+    try:
+        pt = np.asarray(point, dtype=float).reshape(-1)
+    except (TypeError, ValueError):
+        return None
+    if pt.size != 3 or not np.all(np.isfinite(pt)):
+        return None
+
+    hits: list[tuple[int, float, int]] = []
+    for idx, (_, mesh) in enumerate(component_meshes):
+        if mesh is None or getattr(mesh, "n_points", 0) <= 0:
+            continue
+        xmin, xmax, ymin, ymax, zmin, zmax = mesh.bounds
+        extent = float(np.linalg.norm([xmax - xmin, ymax - ymin, zmax - zmin]))
+        bbox_center = np.array(
+            [0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (zmin + zmax)],
+            dtype=float,
+        )
+        surface_tol = max(1e-9, 1e-6 * extent)
+        open_tol = max(1e-9, _OPEN_MESH_PICK_TOL_FRACTION * extent)
+
+        if hasattr(mesh, "find_contains") and mesh.find_contains(tuple(float(c) for c in pt)):
+            hits.append((0, float(np.linalg.norm(pt - bbox_center)), idx))
+            continue
+
+        cleaned = mesh.clean() if hasattr(mesh, "clean") else mesh
+        is_closed = getattr(cleaned, "n_open_edges", 1) == 0 and getattr(cleaned, "n_cells", 0) > 0
+        pad = surface_tol if is_closed else open_tol
+        if (
+            pt[0] < xmin - pad
+            or pt[0] > xmax + pad
+            or pt[1] < ymin - pad
+            or pt[1] > ymax + pad
+            or pt[2] < zmin - pad
+            or pt[2] > zmax + pad
+        ):
+            continue
+
+        if is_closed:
+            pt_mesh = type(cleaned)(pt.reshape(1, 3))
+            if hasattr(pt_mesh, "select_interior_points"):
+                sel = pt_mesh.select_interior_points(cleaned, check_surface=True)
+                inside = bool(sel.point_data["selected_points"][0])
+            else:
+                sel = pt_mesh.select_enclosed_points(cleaned, check_surface=True)
+                inside = bool(sel.point_data["SelectedPoints"][0])
+            if inside:
+                hits.append((0, float(np.linalg.norm(pt - bbox_center)), idx))
+                continue
+            dist = _closest_point_distance(mesh, pt)
+            if dist is not None and dist <= surface_tol:
+                hits.append((0, float(np.linalg.norm(pt - bbox_center)), idx))
+        else:
+            dist = _closest_point_distance(mesh, pt)
+            if dist is not None and dist <= open_tol:
+                hits.append((1, dist, idx))
+
+    if not hits:
+        return None
+    return min(hits)[2]
+
+
+def pick_component_along_ray(
+    component_meshes: Sequence[tuple[str, Any]],
+    origin: Sequence[float],
+    direction: Sequence[float],
+) -> int | None:
+    """Return the nearest component mesh index intersected by ``origin + t * direction`` (``t >= 0``).
+
+    Pure function of ``component_meshes`` and the world-space ray (no Qt or GL picking).
+    """
+    try:
+        orig = np.asarray(origin, dtype=float).reshape(-1)
+        dir_vec = np.asarray(direction, dtype=float).reshape(-1)
+    except (TypeError, ValueError):
+        return None
+    if orig.size != 3 or dir_vec.size != 3:
+        return None
+    if not (np.all(np.isfinite(orig)) and np.all(np.isfinite(dir_vec))):
+        return None
+    norm = float(np.linalg.norm(dir_vec))
+    if norm <= 0.0:
+        return None
+    unit_dir = dir_vec / norm
+
+    best: tuple[float, int] | None = None
+    for idx, (_, mesh) in enumerate(component_meshes):
+        if mesh is None or getattr(mesh, "n_points", 0) <= 0 or not hasattr(mesh, "ray_trace"):
+            continue
+        xmin, xmax, ymin, ymax, zmin, zmax = mesh.bounds
+        center = np.array(
+            [0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (zmin + zmax)],
+            dtype=float,
+        )
+        radius = 0.5 * float(np.linalg.norm([xmax - xmin, ymax - ymin, zmax - zmin]))
+        t_far = float(np.dot(center - orig, unit_dir)) + radius
+        if t_far < 0.0:
+            continue
+        end_point = orig + (t_far + max(1.0, radius)) * unit_dir
+        pts, _ = mesh.ray_trace(orig, end_point)
+        if len(pts) == 0:
+            continue
+        t_vals = (np.asarray(pts, dtype=float).reshape(-1, 3) - orig) @ unit_dir
+        forward = t_vals[t_vals >= -1e-12]
+        if len(forward) == 0:
+            continue
+        t_hit = max(0.0, float(np.min(forward)))
+        candidate = (t_hit, idx)
+        if best is None or candidate < best:
+            best = candidate
+
+    return best[1] if best is not None else None
+
+
+def _view_ray_from_display_point(
+    renderer: Any, x: float, y: float
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Convert display coordinates ``(x, y)`` into a world-space ``(origin, direction)`` ray."""
+    world_points: list[np.ndarray] = []
+    for z_ndc in (0.0, 1.0):
+        renderer.SetDisplayPoint(float(x), float(y), z_ndc)
+        renderer.DisplayToWorld()
+        hom = renderer.GetWorldPoint()
+        if len(hom) != 4 or hom[3] == 0.0:
+            return None
+        pt = np.array([hom[0] / hom[3], hom[1] / hom[3], hom[2] / hom[3]], dtype=float)
+        if not np.all(np.isfinite(pt)):
+            return None
+        world_points.append(pt)
+    direction = world_points[1] - world_points[0]
+    if float(np.linalg.norm(direction)) <= 0.0:
+        return None
+    return world_points[0], direction
+
+
 def _scalar_bar_title(result: Result | None) -> str:
     if result is None or not result.samples:
         return ""
@@ -750,11 +923,14 @@ def _build_qt_classes() -> dict[str, Any]:
         a live OpenGL render took place.
         """
 
+        componentPicked = QtCore.Signal(int)
+
         def __init__(self, parent: Any = None, *, engine: Engine | None = None) -> None:
             super().__init__(parent)
             self._pv = pv
             self.engine: Engine = engine if engine is not None else _default_engine()
             self.component_meshes: list[tuple[str, Any]] = []
+            self.selected_component_index: int | None = None
             self.probe_mesh: Any | None = None
             self.glyph_mesh: Any | None = None
             self.scalar_bar_title: str = ""
@@ -787,6 +963,9 @@ def _build_qt_classes() -> dict[str, Any]:
                 try:
                     self.plotter = _create_embedded_plotter(self)
                     self.is_rendering_live = True
+                    self.plotter.iren.add_observer(
+                        "LeftButtonPressEvent", self._on_plotter_left_click
+                    )
                     layout.addWidget(self.plotter, stretch=1)
                 except Exception as exc:  # pragma: no cover - hardware/driver dependent
                     self.plotter = None
@@ -823,6 +1002,7 @@ def _build_qt_classes() -> dict[str, Any]:
             self.iso_scalar_bar_title = ""
 
             if case is None:
+                self.selected_component_index = None
                 if self.plotter is not None:
                     self.plotter.clear()
                 self.status_label.setText("No case loaded.")
@@ -831,6 +1011,11 @@ def _build_qt_classes() -> dict[str, Any]:
             for idx, component in enumerate(case.components):
                 label = getattr(component, "name", "") or f"#{idx}"
                 self.component_meshes.append((label, _component_mesh(self._pv, component)))
+
+            if self.selected_component_index is not None and not (
+                0 <= self.selected_component_index < len(self.component_meshes)
+            ):
+                self.selected_component_index = None
 
             points = np.array([probe.point for probe in case.probes], dtype=float)
             self.probe_mesh = self._pv.PolyData(points)
@@ -942,9 +1127,53 @@ def _build_qt_classes() -> dict[str, Any]:
                         f"Iso-surfaces are not available on this engine ({exc})."
                     )
 
+        def component_style(self, index: int) -> tuple[str, float]:
+            """Return ``(color, opacity)`` for component mesh ``index``."""
+            if self.selected_component_index is not None and index == self.selected_component_index:
+                return _SELECTED_COMPONENT_COLOR, _SELECTED_COMPONENT_OPACITY
+            return _DEFAULT_COMPONENT_COLOR, _DEFAULT_COMPONENT_OPACITY
+
+        def set_selected_component(self, index: int | None) -> None:
+            """Set ``selected_component_index`` and re-render when live."""
+            target = (
+                int(index)
+                if index is not None and 0 <= index < len(self.component_meshes)
+                else None
+            )
+            if target != self.selected_component_index:
+                self.selected_component_index = target
+                self._render_if_live()
+
+        def handle_pick_point(self, point: Sequence[float]) -> int | None:
+            """Pick the component containing ``point``, update selection, emit signal, and re-render."""
+            idx = pick_component(self.component_meshes, point)
+            self.selected_component_index = idx
+            self._render_if_live()
+            self.componentPicked.emit(-1 if idx is None else idx)
+            return idx
+
+        def handle_pick_ray(
+            self, origin: Sequence[float], direction: Sequence[float]
+        ) -> int | None:
+            """Pick the nearest component intersected by a ray, update selection, and emit signal."""
+            idx = pick_component_along_ray(self.component_meshes, origin, direction)
+            self.selected_component_index = idx
+            self._render_if_live()
+            self.componentPicked.emit(-1 if idx is None else idx)
+            return idx
+
+        def _on_plotter_left_click(self, _obj: Any = None, _event: Any = None) -> None:
+            if self.plotter is None:
+                return
+            x, y = self.plotter.iren.get_event_position()
+            ray = _view_ray_from_display_point(self.plotter.renderer, x, y)
+            if ray is not None:
+                self.handle_pick_ray(ray[0], ray[1])
+
         def _populate_plotter(self, plotter: Any, *, include_overlays: bool = True) -> None:
-            for _, mesh in self.component_meshes:
-                plotter.add_mesh(mesh, color="steelblue", opacity=0.45, show_edges=True)
+            for idx, (_, mesh) in enumerate(self.component_meshes):
+                color, opacity = self.component_style(idx)
+                plotter.add_mesh(mesh, color=color, opacity=opacity, show_edges=True)
             if self.slice_mesh is not None and self.slice_mesh.n_points > 0:
                 plotter.add_mesh(
                     self.slice_mesh,
@@ -1085,6 +1314,7 @@ def _build_qt_classes() -> dict[str, Any]:
             self.case_file: Path | str | None = case_file
             self.result: Result | None = None
             self.problems: tuple[Problem, ...] = ()
+            self.selected_component_index: int | None = None
 
             self._build_actions_and_menus()
             self._build_layout()
@@ -1179,7 +1409,14 @@ def _build_qt_classes() -> dict[str, Any]:
             self.components_table.setHorizontalHeaderLabels(
                 ["Name", "Role", "Kind", "Assign Role / Kind", "Parameters (SI)"]
             )
+            self.components_table.setSelectionBehavior(
+                QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows
+            )
+            self.components_table.setSelectionMode(
+                QtWidgets.QAbstractItemView.SelectionMode.SingleSelection
+            )
             self.components_table.horizontalHeader().setStretchLastSection(True)
+            self.components_table.cellClicked.connect(lambda row, _col: self.select_component(row))
             comp_layout.addWidget(self.components_table)
             left_layout.addWidget(comp_group, stretch=2)
 
@@ -1252,7 +1489,117 @@ def _build_qt_classes() -> dict[str, Any]:
             visual_layout.addWidget(self.iso_value_spin, 1, 4)
             view_layout.addWidget(visual_box)
 
+            self.selected_component_group = QtWidgets.QGroupBox("Selected Component")
+            selected_layout = QtWidgets.QFormLayout(self.selected_component_group)
+            self.selected_component_label = QtWidgets.QLabel("None selected")
+            selected_layout.addRow("Component:", self.selected_component_label)
+
+            self.viewport_role_combo = QtWidgets.QComboBox()
+            for label, key in _ROLE_OPTIONS:
+                self.viewport_role_combo.addItem(label, key)
+            self.viewport_role_combo.setEnabled(False)
+            self.viewport_role_combo.activated.connect(
+                lambda _idx: self.assign_role_from_viewport(
+                    str(self.viewport_role_combo.currentData())
+                )
+            )
+            selected_layout.addRow("Role / Kind:", self.viewport_role_combo)
+
+            def _make_param_spin(
+                low: float,
+                high: float,
+                *,
+                decimals: int = 9,
+                step: float = 0.1,
+                suffix: str = "",
+            ) -> Any:
+                spin = QtWidgets.QDoubleSpinBox()
+                spin.setRange(low, high)
+                spin.setDecimals(decimals)
+                spin.setSingleStep(step)
+                if suffix:
+                    spin.setSuffix(suffix)
+                return spin
+
+            self.center_params_widget = QtWidgets.QWidget()
+            center_row = QtWidgets.QHBoxLayout(self.center_params_widget)
+            center_row.setContentsMargins(0, 0, 0, 0)
+            self.param_center_x = _make_param_spin(-1e6, 1e6, step=0.01, suffix=" m")
+            self.param_center_y = _make_param_spin(-1e6, 1e6, step=0.01, suffix=" m")
+            self.param_center_z = _make_param_spin(-1e6, 1e6, step=0.01, suffix=" m")
+            for axis_lbl, spin in (
+                ("x", self.param_center_x),
+                ("y", self.param_center_y),
+                ("z", self.param_center_z),
+            ):
+                center_row.addWidget(QtWidgets.QLabel(f"{axis_lbl}:"))
+                center_row.addWidget(spin)
+            selected_layout.addRow("Center (m):", self.center_params_widget)
+
+            self.dipole_params_widget = QtWidgets.QWidget()
+            dipole_row = QtWidgets.QHBoxLayout(self.dipole_params_widget)
+            dipole_row.setContentsMargins(0, 0, 0, 0)
+            self.param_moment_x = _make_param_spin(-1e9, 1e9, step=0.1)
+            self.param_moment_y = _make_param_spin(-1e9, 1e9, step=0.1)
+            self.param_moment_z = _make_param_spin(-1e9, 1e9, step=0.1)
+            for axis_lbl, spin in (
+                ("mx", self.param_moment_x),
+                ("my", self.param_moment_y),
+                ("mz", self.param_moment_z),
+            ):
+                dipole_row.addWidget(QtWidgets.QLabel(f"{axis_lbl}:"))
+                dipole_row.addWidget(spin)
+            selected_layout.addRow("Moment (A m^2):", self.dipole_params_widget)
+
+            self.magnet_params_widget = QtWidgets.QWidget()
+            magnet_row = QtWidgets.QHBoxLayout(self.magnet_params_widget)
+            magnet_row.setContentsMargins(0, 0, 0, 0)
+            self.param_br_x = _make_param_spin(-1e6, 1e6, step=0.1, suffix=" T")
+            self.param_br_y = _make_param_spin(-1e6, 1e6, step=0.1, suffix=" T")
+            self.param_br_z = _make_param_spin(-1e6, 1e6, step=0.1, suffix=" T")
+            for axis_lbl, spin in (
+                ("Bx", self.param_br_x),
+                ("By", self.param_br_y),
+                ("Bz", self.param_br_z),
+            ):
+                magnet_row.addWidget(QtWidgets.QLabel(f"{axis_lbl}:"))
+                magnet_row.addWidget(spin)
+            selected_layout.addRow("Br (T):", self.magnet_params_widget)
+
+            self.coil_params_widget = QtWidgets.QWidget()
+            coil_row = QtWidgets.QHBoxLayout(self.coil_params_widget)
+            coil_row.setContentsMargins(0, 0, 0, 0)
+            self.param_coil_current = _make_param_spin(-1e9, 1e9, step=1.0, suffix=" A")
+            self.param_coil_turns = QtWidgets.QSpinBox()
+            self.param_coil_turns.setRange(1, 1_000_000_000)
+            coil_row.addWidget(QtWidgets.QLabel("I:"))
+            coil_row.addWidget(self.param_coil_current)
+            coil_row.addWidget(QtWidgets.QLabel("Turns:"))
+            coil_row.addWidget(self.param_coil_turns)
+            selected_layout.addRow("Coil:", self.coil_params_widget)
+
+            self.apply_params_button = QtWidgets.QPushButton("Apply Parameters")
+            self.apply_params_button.setEnabled(False)
+            self.apply_params_button.clicked.connect(self.apply_selected_component_params)
+            selected_layout.addRow("", self.apply_params_button)
+
+            self._param_row_widgets: tuple[Any, ...] = (
+                self.center_params_widget,
+                self.dipole_params_widget,
+                self.magnet_params_widget,
+                self.coil_params_widget,
+            )
+            for widget in self._param_row_widgets:
+                widget.setVisible(False)
+                label_item = selected_layout.labelForField(widget)
+                if label_item is not None:
+                    label_item.setVisible(False)
+            self._selected_form_layout = selected_layout
+
+            view_layout.addWidget(self.selected_component_group)
+
             self.viewport = FieldViewport(self, engine=self.engine)
+            self.viewport.componentPicked.connect(self._on_viewport_component_picked)
             view_layout.addWidget(self.viewport, stretch=1)
 
             self.slice_checkbox.toggled.connect(self._on_visual_options_changed)
@@ -1288,10 +1635,132 @@ def _build_qt_classes() -> dict[str, Any]:
             self.case_file = resolved_file
             self.result = None
             self.problems = ()
+            self.selected_component_index = None
             self._sync_slice_offset_to_midplane()
             self._refresh_all()
             self.statusBar().showMessage(f"Loaded case {loaded.name}")
             return loaded
+
+        def _on_viewport_component_picked(self, index: int) -> None:
+            self.select_component(None if index < 0 else index)
+
+        def select_component(self, index: int | None) -> int | None:
+            """Select component ``index``, highlight it in the viewport, and sync table & controls."""
+            if self.case is None or index is None or not (0 <= index < len(self.case.components)):
+                self.selected_component_index = None
+                self.viewport.set_selected_component(None)
+                self.components_table.clearSelection()
+                self._sync_selected_component_controls()
+                return None
+
+            self.selected_component_index = int(index)
+            self.viewport.set_selected_component(self.selected_component_index)
+            self.components_table.setCurrentCell(self.selected_component_index, 0)
+            self.components_table.selectRow(self.selected_component_index)
+            self._sync_selected_component_controls()
+            return self.selected_component_index
+
+        def assign_role_from_viewport(self, role_or_kind: str) -> bool:
+            """Assign ``role_or_kind`` to the currently selected component via :meth:`assign_role`."""
+            if self.case is None or self.selected_component_index is None:
+                return False
+            return self.assign_role(self.selected_component_index, role_or_kind)
+
+        def update_component(self, index: int, updates: Mapping[str, Any]) -> bool:
+            """Validate and apply parameter ``updates`` to ``case.components[index]``.
+
+            Rebuilds the component via :func:`dataclasses.replace` so case-model
+            invariants execute. Invalid updates produce an ``E_PARAM_INVALID`` problem,
+            leave ``self.case`` and ``self.result`` untouched, and return ``False``.
+            """
+            if self.case is None:
+                return False
+            if index < 0 or index >= len(self.case.components):
+                raise IndexError(f"component index {index} out of range")
+
+            current = self.case.components[index]
+            allowed = _EDITABLE_COMPONENT_FIELDS.get(type(current))
+            if allowed is None:
+                problem = Problem(
+                    "E_PARAM_INVALID",
+                    f"Component #{index} ({type(current).__name__}) has no editable parameters.",
+                    "error",
+                )
+                self.problems = (problem,)
+                self._refresh_problems()
+                self._sync_selected_component_controls()
+                self.statusBar().showMessage(problem.message)
+                return False
+
+            unknown = sorted(set(updates) - allowed)
+            if unknown:
+                problem = Problem(
+                    "E_PARAM_INVALID",
+                    f"Unsupported parameter(s) {', '.join(unknown)} for {type(current).__name__}.",
+                    "error",
+                )
+                self.problems = (problem,)
+                self._refresh_problems()
+                self._sync_selected_component_controls()
+                self.statusBar().showMessage(problem.message)
+                return False
+
+            try:
+                updated = replace(current, **dict(updates))
+            except (ValueError, TypeError) as exc:
+                problem = Problem("E_PARAM_INVALID", str(exc), "error")
+                self.problems = (problem,)
+                self._refresh_problems()
+                self._sync_selected_component_controls()
+                self.statusBar().showMessage(problem.message)
+                return False
+
+            components = list(self.case.components)
+            components[index] = updated
+            if all(isinstance(c, Magnet | Coil | Dipole) for c in components):
+                self.case = replace(self.case, components=tuple(components))
+            else:
+                clone = copy.copy(self.case)
+                object.__setattr__(clone, "components", tuple(components))
+                self.case = clone
+            self.result = None
+            self.problems = ()
+            self._refresh_all()
+            self.statusBar().showMessage(f"Updated parameters for component #{index}")
+            return True
+
+        def apply_selected_component_params(self) -> bool:
+            """Apply the parameter editor spin-box values to the selected component."""
+            if self.case is None or self.selected_component_index is None:
+                return False
+            idx = self.selected_component_index
+            if not (0 <= idx < len(self.case.components)):
+                return False
+            component = self.case.components[idx]
+            center = (
+                float(self.param_center_x.value()),
+                float(self.param_center_y.value()),
+                float(self.param_center_z.value()),
+            )
+            updates: dict[str, Any] = {"center": center}
+            if isinstance(component, Dipole):
+                updates["moment"] = (
+                    float(self.param_moment_x.value()),
+                    float(self.param_moment_y.value()),
+                    float(self.param_moment_z.value()),
+                )
+            elif isinstance(component, Magnet):
+                updates["br"] = (
+                    float(self.param_br_x.value()),
+                    float(self.param_br_y.value()),
+                    float(self.param_br_z.value()),
+                )
+            elif isinstance(component, Coil):
+                updates["current"] = float(self.param_coil_current.value())
+                updates["turns"] = int(self.param_coil_turns.value())
+            else:
+                return self.update_component(idx, {})
+            return self.update_component(idx, updates)
 
         def assign_role(self, index: int, role_or_kind: str) -> bool:
             """Attempt to change ``case.components[index]`` role/kind; report if forbidden."""
@@ -1308,6 +1777,7 @@ def _build_qt_classes() -> dict[str, Any]:
                 self.problems = (problem,)
                 self._refresh_problems()
                 self._sync_component_combo(index, current)
+                self._sync_selected_component_controls()
                 self.statusBar().showMessage(str(exc))
                 return False
 
@@ -1469,6 +1939,19 @@ def _build_qt_classes() -> dict[str, Any]:
                 visuals=self.visual_options(),
                 engine=self.engine,
             )
+            if (
+                self.case is not None
+                and self.selected_component_index is not None
+                and 0 <= self.selected_component_index < len(self.case.components)
+            ):
+                self.viewport.set_selected_component(self.selected_component_index)
+                self.components_table.setCurrentCell(self.selected_component_index, 0)
+                self.components_table.selectRow(self.selected_component_index)
+            else:
+                self.selected_component_index = None
+                self.viewport.set_selected_component(None)
+                self.components_table.clearSelection()
+            self._sync_selected_component_controls()
 
         def _refresh_all(self) -> None:
             has_case = self.case is not None
@@ -1488,6 +1971,94 @@ def _build_qt_classes() -> dict[str, Any]:
                 visuals=self.visual_options(),
                 engine=self.engine,
             )
+            if (
+                self.case is not None
+                and self.selected_component_index is not None
+                and 0 <= self.selected_component_index < len(self.case.components)
+            ):
+                self.viewport.set_selected_component(self.selected_component_index)
+                self.components_table.setCurrentCell(self.selected_component_index, 0)
+                self.components_table.selectRow(self.selected_component_index)
+            else:
+                self.selected_component_index = None
+                self.viewport.set_selected_component(None)
+                self.components_table.clearSelection()
+            self._sync_selected_component_controls()
+
+        def _set_param_row_visible(self, widget: Any, visible: bool) -> None:
+            widget.setVisible(visible)
+            label_item = self._selected_form_layout.labelForField(widget)
+            if label_item is not None:
+                label_item.setVisible(visible)
+
+        def _sync_selected_component_controls(self) -> None:
+            spins = (
+                self.param_center_x,
+                self.param_center_y,
+                self.param_center_z,
+                self.param_moment_x,
+                self.param_moment_y,
+                self.param_moment_z,
+                self.param_br_x,
+                self.param_br_y,
+                self.param_br_z,
+                self.param_coil_current,
+                self.param_coil_turns,
+            )
+            for widget in (self.viewport_role_combo, *spins):
+                widget.blockSignals(True)
+            try:
+                idx = self.selected_component_index
+                if self.case is None or idx is None or not (0 <= idx < len(self.case.components)):
+                    self.selected_component_label.setText("None selected")
+                    self.viewport_role_combo.setEnabled(False)
+                    self.apply_params_button.setEnabled(False)
+                    for row_widget in self._param_row_widgets:
+                        self._set_param_row_visible(row_widget, False)
+                    return
+
+                component = self.case.components[idx]
+                name = getattr(component, "name", "") or f"#{idx}"
+                self.selected_component_label.setText(
+                    f"{name} ({_component_role(component)}: {_component_kind(component)})"
+                )
+                role_idx = self.viewport_role_combo.findData(_component_option_key(component))
+                if role_idx >= 0:
+                    self.viewport_role_combo.setCurrentIndex(role_idx)
+                self.viewport_role_combo.setEnabled(True)
+
+                is_dipole = isinstance(component, Dipole)
+                is_magnet = isinstance(component, Magnet)
+                is_coil = isinstance(component, Coil)
+                editable = is_dipole or is_magnet or is_coil
+
+                self._set_param_row_visible(self.center_params_widget, editable)
+                self._set_param_row_visible(self.dipole_params_widget, is_dipole)
+                self._set_param_row_visible(self.magnet_params_widget, is_magnet)
+                self._set_param_row_visible(self.coil_params_widget, is_coil)
+                self.apply_params_button.setEnabled(editable)
+
+                if editable:
+                    cx, cy, cz = component.center
+                    self.param_center_x.setValue(float(cx))
+                    self.param_center_y.setValue(float(cy))
+                    self.param_center_z.setValue(float(cz))
+                if is_dipole:
+                    mx, my, mz = component.moment
+                    self.param_moment_x.setValue(float(mx))
+                    self.param_moment_y.setValue(float(my))
+                    self.param_moment_z.setValue(float(mz))
+                elif is_magnet:
+                    bx, by, bz = component.br
+                    self.param_br_x.setValue(float(bx))
+                    self.param_br_y.setValue(float(by))
+                    self.param_br_z.setValue(float(bz))
+                elif is_coil:
+                    self.param_coil_current.setValue(float(component.current))
+                    self.param_coil_turns.setValue(int(component.turns))
+            finally:
+                for widget in (self.viewport_role_combo, *spins):
+                    widget.blockSignals(False)
 
         def _refresh_header(self) -> None:
             if self.case is None:
