@@ -191,7 +191,11 @@ def build_report_payload(
     return payload
 
 
-def format_report_markdown(payload: Mapping[str, Any]) -> str:
+def format_report_markdown(
+    payload: Mapping[str, Any],
+    *,
+    figures: Sequence[tuple[str, str]] | None = None,
+) -> str:
     """Render a report payload dictionary as deterministic Markdown."""
     title_desc = " ".join(str(payload["description"]).splitlines())
     lines = [
@@ -264,6 +268,10 @@ def format_report_markdown(payload: Mapping[str, Any]) -> str:
             else:
                 cells.extend(["-", "-", "-"])
         lines.append("| " + " | ".join(cells) + " |")
+    if figures:
+        lines.extend(["", "## Figures", ""])
+        for label, rel_path in figures:
+            lines.append(f"- [{label}]({rel_path})")
     lines.extend(
         [
             "",
@@ -282,8 +290,9 @@ def render_report(
     *,
     case_file: str | Path,
     corpus: Sequence[Case] | None = None,
+    figures: Sequence[tuple[str, str]] | None = None,
 ) -> str:
     """Solve ``case`` with ``engine`` and format the deterministic Markdown report."""
     result = engine.solve(case)
     payload = build_report_payload(case, result, case_file=case_file, corpus=corpus)
-    return format_report_markdown(payload)
+    return format_report_markdown(payload, figures=figures)
