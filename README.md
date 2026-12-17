@@ -5,14 +5,19 @@ Open-source 3D magnetic field simulator for **permanent magnets, coils and steel
 MagWave is built for the case the existing tools get wrong: you have a **CAD assembly**, you need to know
 the field, and you do not want to spend five figures or a weekend on solver input files.
 
-> **Status: v0.2.0 (2026-12-16), milestones M0–M7 complete.** Tier 2 is here: 3D magnetostatics
-> through the Elmer engine adapter, with a linear permeable sphere, nonlinear steel, an open-boundary
-> truncation study, and TEAM 20 solved for both the field and the force. Tier 0 and Tier 1 are
-> unchanged and remain the default where they apply. Two measured limits ship with it: the TEAM 20
-> field gate passes at 0.32 % on the shipped mesh only (6.17 / 14.97 / 6.91 % on finer meshes), and the
-> TEAM 20 force gate is open because `|Fz|` does not converge under refinement, so no TEAM 20 force
-> from this model is quoted to better than about ±15 %. A universal wheel (`py3-none-any`) and sdist
-> are published on GitHub releases. Details in [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) and
+> **Status: v0.3.0 (2026-12-17), milestones M0–M8 complete.** Milestone M8 turns the desktop GUI
+> into a workbench: FR-051 3D visual layers (`|B| (T)` slice planes, RK4 streamlines, and
+> 90th-percentile auto iso-surfaces), viewport component picking, role assignment and parameter
+> editing/re-run, the Browser Canvas layout, and sidecar report figures (`magwave report --figures`
+> and GUI **Export Report...**). Tier 0, Tier 1, and Tier 2 solvers, schema, and benchmarks are
+> unchanged. Two Tier 2 limits from v0.2.0 remain unchanged: the TEAM 20 field gate passes at
+> 0.32 % on the shipped mesh only (6.17 / 14.97 / 6.91 % on finer meshes), and the TEAM 20 force gate
+> is open because `|Fz|` does not converge under refinement, so no TEAM 20 force from this model is
+> quoted to better than about ±15 %. M8 ships with three stated limits: picking is geometry-only on
+> placeholder meshes and the live OpenGL click path is wired but only exercised through the same
+> handlers offscreen; the CLI figure set is the GUI defaults only; and offscreen rendering needs no GPU
+> but emits EGL/VTK warnings on hosts without a render device. A universal wheel (`py3-none-any`) and
+> sdist are attached to GitHub releases. Details in [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) and
 > [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Why this exists
@@ -69,7 +74,7 @@ See [docs/adr/0002-licence-strategy.md](docs/adr/0002-licence-strategy.md).
 - [docs/RESEARCH.md](docs/RESEARCH.md) — the tool landscape, the priced reference, verified licences.
 - [docs/PRD.md](docs/PRD.md) — requirements with IDs and acceptance criteria; the parity matrix.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — layers, the engine protocol, the case file.
-- [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0–M7.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0–M8.
 - [docs/adr/](docs/adr/) — decision records (stack, licence, engines, UI, validation).
 - [docs/CHECKLISTS/](docs/CHECKLISTS/) — release, validation, mesh quality, CAD import.
 
@@ -115,7 +120,7 @@ This walkthrough uses the shipped point-dipole example (`examples/solve-dipole.j
    magwave gui examples/solve-dipole.json
    ```
 
-   In the window you will see:
+   The window uses the Browser Canvas layout: an application bar (`File`/`Simulation` menus, document tab, engine and rung chips), a toolbar (`Open Case...`, `Run`, `Export Report...`, and a live solved pill), a left model-tree browser with five counted nodes over the detail tables, the centre `3D Field View (PyVista)`, and a right Inspector (`Visualisation (FR-051)` → `Provenance (Engine & Rung)` → `Solve`). With `examples/solve-dipole.json` loaded you will see:
    - **Case**: `dipole_axis_Bz` (`examples/solve-dipole.json`)
    - **Provenance (Engine & Rung)**: `Engine ID: magpylib`, the installed `Engine Version`, `Rung: second-code`, and the solver `Method`
    - **Components / Role Assignment**: `m1` (`dipole`, `moment=(0.0, 0.0, 1.0) A m^2`) — switching a component's kind works where `magwave.case/2` permits it (e.g. magnet `cuboid` ↔ `cylinder`, coil `loop` ↔ `solenoid`); unsupported assignments such as `steel (permeable)` report a blocking explanation in **Validation & Solver Problems**
@@ -124,11 +129,11 @@ This walkthrough uses the shipped point-dipole example (`examples/solve-dipole.j
 
 3. **Run the solve:** click **Run** (or press `F5`). The engine runs `validate()` first and then solves `probe #0`, showing `1.6000000000000004e-06` `T` under `rung: second-code`.
 
-4. **Read the 3D Field View (PyVista):**
-   - **What it shows**: 3D component geometry (a sphere for a dipole, box/cylinder for magnets, circle/cylinder for coils), probe points coloured by the solved scalar (`B (T)`), 3D `B`-vector arrow glyphs at each solved probe point, and opt-in FR-051 field layers under **Visualisation (FR-051)**: a slice plane (`x`/`y`/`z` axis and offset, coloured by `|B| (T)`), RK4 field streamlines, and iso-surfaces of `|B| (T)`. Engines without a point sampler (Tier 1 `fem2d`, Tier 2 `elmer`) keep the geometry/probe view and report `not available on this engine` instead of drawing an empty layer.
-   - **What it does not show**: interactive body selection, role assignment by clicking in the 3D viewport, or live parameter editing (planned for later M8 phases). In headless environments (`QT_QPA_PLATFORM=offscreen` or no display server), PyVista constructs the scene datasets in memory without claiming a live 3D render canvas.
+4. **Read and interact with the 3D Field View (PyVista):**
+   - **What it shows**: 3D component geometry (a sphere for a dipole, box/cylinder for magnets, circle/cylinder for coils), probe points coloured by the solved scalar (`B (T)`), 3D `B`-vector arrow glyphs at each solved probe point, opt-in FR-051 field layers under **Visualisation (FR-051)** (a slice plane on `x`/`y`/`z` coloured by `|B| (T)`, batched RK4 field streamlines, and `|B| (T)` iso-surfaces whose auto level is the 90th percentile of finite volume samples), real offscreen PyVista renders when running headless, and viewport interaction (pick a component to highlight it and sync the table selection, assign its role through the same validation as the table, and edit parameters in **Selected Component** before re-running). Engines without a point sampler (Tier 1 `fem2d`, Tier 2 `elmer`) keep the geometry/probe view and report `not available on this engine` instead of drawing an empty layer.
+   - **Limits**: picking is geometry-only on placeholder meshes, and the live OpenGL click path is wired in `FieldViewport` but only exercised through the same handlers offscreen; offscreen rendering needs no GPU, but emits EGL/VTK warnings on hosts without a render device.
 
-5. **Export the Markdown report:** click **Export Report...** (or press `Ctrl+E`) and save to the default filename `dipole_axis_Bz-report.md` (headless CLI equivalent: `magwave report examples/solve-dipole.json --out dipole_axis_Bz-report.md`).
+5. **Export the Markdown report:** click **Export Report...** (or press `Ctrl+E`) and save to the default filename `dipole_axis_Bz-report.md`. On engines that support point sampling, the GUI export also writes `<stem>-figures/` (`<stem>-slice.png`, `<stem>-streamlines.png`, `<stem>-iso.png`) beside the report and appends a `## Figures` section (skipping figures cleanly on engines without a point sampler). Headless CLI equivalents: `magwave report examples/solve-dipole.json --out dipole_axis_Bz-report.md` (no figures) or with `--figures dipole_axis_Bz-figures` (sidecar figures).
 
    Open `dipole_axis_Bz-report.md` (for example with `cat dipole_axis_Bz-report.md`). You should see the provenance header (`engine: magpylib`, `rung: second-code`), the fenced JSON summary at the bottom, and this probe table line:
 
@@ -144,13 +149,13 @@ To verify the desktop window end-to-end without a display server (PRD FR-061), r
 python tools/gui_walkthrough.py --case examples/solve-dipole.json --shots /tmp/gw
 ```
 
-- **Screenshots written to `--shots`:** `01-loaded.png` (window immediately after loading the case), optional `02-dialog.png` / `02-dialog-<n>.png` (if clicking **Run** opens any visible dialog), `03-after-run.png` (window after solving and closing any dialogs), `04-slice.png` (after enabling the `|B| (T)` slice plane), `05-streamlines.png` (after enabling streamlines), and `06-iso.png` (after enabling and contouring a `|B|` iso-surface). Screenshots are human inspection artifacts; pass/fail checks read live Qt widget state (`probes_table` column 4) and in-memory PyVista datasets, never pixels.
-- **`PASS` / `FAIL` and exit status:** prints a single `PASS:` or `FAIL:` summary line comparing the solved value read from `probes_table` against the case's expected value and tolerance. Exit status `0` means the **Run** button was enabled and every solved probe was within tolerance; non-zero means **Run** was missing/disabled, no solved value appeared, or a probe exceeded tolerance.
-- **Qt offscreen stderr noise:** `This plugin does not support propagateSizeHints()` on stderr comes from Qt's `offscreen` platform plugin and is harmless, not a failure.
+- **Screenshots written to `--shots`:** `01-loaded.png` (window immediately after loading the case), optional `02-dialog.png` / `02-dialog-<n>.png` (if clicking **Run** opens any visible dialog), `03-after-run.png` (window after solving and closing any dialogs), `04-slice.png` (after enabling the `|B| (T)` slice plane), `05-streamlines.png` (after enabling streamlines), `06-iso.png` (after enabling and contouring a `|B|` iso-surface), the offscreen PyVista renders `04-slice-render.png`, `05-streamlines-render.png`, and `06-iso-render.png`, `07-selected.png` (after picking the component in the viewport), and `08-edit-rerun.png` (after editing the dipole moment and re-running, followed by a bit-identical restore check).
+- **`PASS` / `FAIL` and exit status:** prints a single `PASS:` or `FAIL:` summary line comparing the solved value read from `probes_table` against the case's expected value and tolerance. Pass/fail checks read live Qt widget state (`probes_table` column 4), in-memory PyVista datasets, and verify that each offscreen-rendered PNG is non-flat. Exit status `0` means the **Run** button was enabled, every solved probe was within tolerance, and the FR-051/FR-061 checks passed.
+- **Qt offscreen stderr noise:** `This plugin does not support propagateSizeHints()` on stderr comes from Qt's `offscreen` platform plugin, and EGL/VTK warnings may appear on GPU-less hosts; neither is a failure when the walkthrough exits `0`.
 
 ## CLI usage
 
-All CLI commands run headless with no display server (`DISPLAY` unset):
+All CLI commands run headless with no display server (`DISPLAY` unset). Default headless paths (`validate`, `run`, `export`, and `report` without `--figures`) import no `PySide6`, `pyvista`, or `matplotlib`:
 
 ```bash
 # Validate a case JSON structurally only (no engine is checked; exits 0 when valid, 1 on errors)
@@ -164,9 +169,14 @@ magwave run examples/solve-dipole.json [--engine magpylib|fem2d] [--element-size
 
 # Sample B on points or a grid and write CSV or JSON to a file or stdout ('-')
 magwave export examples/solve-dipole.json --points "0,0,0.5" [--format csv|json] [--out PATH|-]
+
+# Render a Markdown report, optionally with default FR-051 sidecar PNG figures and a '## Figures' section
+magwave report examples/solve-dipole.json --out dipole-report.md [--figures dipole-figures]
 ```
 
 Exit codes for `magwave run`: `0` on success (or with `--dry-run`, the engine would accept the case and nothing was solved), `1` when the case fails to load or validate, and `2` when the selected engine refuses the case.
+
+For `magwave report --figures DIR`: renders the GUI default figure set only (`z` mid-plane slice, 90th-percentile auto iso-surface, and probe-seeded streamlines) and exits `2` when `--figures` is requested on an engine with no point sampler (`fem2d`, `elmer`).
 
 ## Tier 2: 3D magnetostatics
 
