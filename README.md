@@ -125,8 +125,8 @@ This walkthrough uses the shipped point-dipole example (`examples/solve-dipole.j
 3. **Run the solve:** click **Run** (or press `F5`). The engine runs `validate()` first and then solves `probe #0`, showing `1.6000000000000004e-06` `T` under `rung: second-code`.
 
 4. **Read the 3D Field View (PyVista):**
-   - **What it shows**: 3D component geometry (a sphere for a dipole, box/cylinder for magnets, circle/cylinder for coils), probe points coloured by the solved scalar (`B (T)`), and 3D `B`-vector arrow glyphs at each solved probe point.
-   - **What it does not show**: slice planes, iso-surfaces, and field streamlines are not implemented in v1. In headless environments (`QT_QPA_PLATFORM=offscreen` or no display server), PyVista constructs the scene datasets in memory without claiming a live 3D render canvas.
+   - **What it shows**: 3D component geometry (a sphere for a dipole, box/cylinder for magnets, circle/cylinder for coils), probe points coloured by the solved scalar (`B (T)`), 3D `B`-vector arrow glyphs at each solved probe point, and opt-in FR-051 field layers under **Visualisation (FR-051)**: a slice plane (`x`/`y`/`z` axis and offset, coloured by `|B| (T)`), RK4 field streamlines, and iso-surfaces of `|B| (T)`. Engines without a point sampler (Tier 1 `fem2d`, Tier 2 `elmer`) keep the geometry/probe view and report `not available on this engine` instead of drawing an empty layer.
+   - **What it does not show**: interactive body selection, role assignment by clicking in the 3D viewport, or live parameter editing (planned for later M8 phases). In headless environments (`QT_QPA_PLATFORM=offscreen` or no display server), PyVista constructs the scene datasets in memory without claiming a live 3D render canvas.
 
 5. **Export the Markdown report:** click **Export Report...** (or press `Ctrl+E`) and save to the default filename `dipole_axis_Bz-report.md` (headless CLI equivalent: `magwave report examples/solve-dipole.json --out dipole_axis_Bz-report.md`).
 
@@ -144,7 +144,7 @@ To verify the desktop window end-to-end without a display server (PRD FR-061), r
 python tools/gui_walkthrough.py --case examples/solve-dipole.json --shots /tmp/gw
 ```
 
-- **Screenshots written to `--shots`:** `01-loaded.png` (window immediately after loading the case), optional `02-dialog.png` / `02-dialog-<n>.png` (if clicking **Run** opens any visible dialog), and `03-after-run.png` (window after solving and closing any dialogs). Screenshots are human inspection artifacts; pass/fail checks read live Qt widget state (`probes_table` column 4), never pixels.
+- **Screenshots written to `--shots`:** `01-loaded.png` (window immediately after loading the case), optional `02-dialog.png` / `02-dialog-<n>.png` (if clicking **Run** opens any visible dialog), `03-after-run.png` (window after solving and closing any dialogs), `04-slice.png` (after enabling the `|B| (T)` slice plane), `05-streamlines.png` (after enabling streamlines), and `06-iso.png` (after enabling and contouring a `|B|` iso-surface). Screenshots are human inspection artifacts; pass/fail checks read live Qt widget state (`probes_table` column 4) and in-memory PyVista datasets, never pixels.
 - **`PASS` / `FAIL` and exit status:** prints a single `PASS:` or `FAIL:` summary line comparing the solved value read from `probes_table` against the case's expected value and tolerance. Exit status `0` means the **Run** button was enabled and every solved probe was within tolerance; non-zero means **Run** was missing/disabled, no solved value appeared, or a probe exceeded tolerance.
 - **Qt offscreen stderr noise:** `This plugin does not support propagateSizeHints()` on stderr comes from Qt's `offscreen` platform plugin and is harmless, not a failure.
 

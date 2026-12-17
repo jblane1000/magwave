@@ -66,6 +66,40 @@ _ROLE_OPTIONS: tuple[tuple[str, str], ...] = (
 
 _QT_CLASSES: dict[str, Any] = {}
 
+_ALL_VISUAL_LAYERS: tuple[tuple[str, str], ...] = (
+    ("slice", "slices"),
+    ("iso_surfaces", "iso-surfaces"),
+    ("streamlines", "streamlines"),
+)
+IMPLEMENTED_VISUALS: frozenset[str] = frozenset({"slice", "streamlines", "iso_surfaces"})
+
+
+def _unimplemented_visuals_notice(
+    implemented: frozenset[str] = IMPLEMENTED_VISUALS,
+) -> str:
+    """Return the remaining 'not implemented in v1' notice for unimplemented visual layers."""
+    missing = [label for key, label in _ALL_VISUAL_LAYERS if key not in implemented]
+    if not missing:
+        return ""
+    joined = "/".join(missing)
+    return f"{joined[0].upper()}{joined[1:]} are not implemented in v1."
+
+
+@dataclass(frozen=True)
+class VisualOptions:
+    """Opt-in FR-051 field visualisation settings for :class:`FieldViewport`."""
+
+    show_slice: bool = False
+    slice_axis: str = "z"
+    slice_offset: float | None = None
+    show_streamlines: bool = False
+    show_iso: bool = False
+    iso_value: float | None = None
+    slice_resolution: int = 41
+    volume_resolution: int = 21
+    streamline_steps: int = 200
+    streamline_seeds: Any | None = None
+
 
 class MissingGuiError(RuntimeError):
     """Raised when the desktop UI is unavailable due to a missing ``gui`` extra or system library."""
@@ -404,6 +438,251 @@ def _scene_extent(component_meshes: list[tuple[str, Any]], points: np.ndarray) -
     return diag if diag > 0.0 else 1.0
 
 
+def _scene_bounds(
+    component_meshes: list[tuple[str, Any]], points: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return padded ``(lo, hi)`` 3D scene bounds covering components and probe points."""
+    coords: list[np.ndarray] = []
+    if len(points):
+        coords.append(np.asarray(points, dtype=float).reshape(-1, 3))
+    for _, mesh in component_meshes:
+        xmin, xmax, ymin, ymax, zmin, zmax = mesh.bounds
+        coords.append(np.array([[xmin, ymin, zmin], [xmax, ymax, zmax]], dtype=float))
+    if not coords:
+        return np.array([-0.5, -0.5, -0.5], dtype=float), np.array([0.5, 0.5, 0.5], dtype=float)
+    stacked = np.vstack(coords)
+    raw_lo = np.min(stacked, axis=0)
+    raw_hi = np.max(stacked, axis=0)
+    mid = 0.5 * (raw_lo + raw_hi)
+    span = raw_hi - raw_lo
+    max_span = float(np.max(span))
+    if max_span <= 0.0:
+        max_span = 1.0
+    half = np.maximum(0.5 * span, 0.25 * max_span) * 1.25
+    return mid - half, mid + half
+
+
+def _case_scene_bounds(pv: Any, case: Case) -> tuple[np.ndarray, np.ndarray]:
+    component_meshes = [
+        (getattr(component, "name", "") or f"#{idx}", _component_mesh(pv, component))
+        for idx, component in enumerate(case.components)
+    ]
+    points = np.array([probe.point for probe in case.probes], dtype=float)
+    return _scene_bounds(component_meshes, points)
+
+
+def _engine_supports_sampling(engine: Any) -> bool:
+    """Return ``True`` when ``engine`` exposes a callable ``sample(case, points)`` method."""
+    return callable(getattr(engine, "sample", None))
+
+
+def _sample_b_and_magnitude(
+    engine: Any, case: Case, points: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sample ``B`` in tesla via ``engine.sample`` and return ``(B_vectors, |B|)``."""
+    field = np.asarray(engine.sample(case, points), dtype=float).reshape(-1, 3)
+    magnitude = np.linalg.norm(field, axis=1)
+    return field, magnitude
+
+
+def _build_slice_dataset(
+    pv: Any,
+    engine: Any,
+    case: Case,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    *,
+    axis: str,
+    offset: float | None,
+    resolution: int,
+) -> tuple[Any, np.ndarray, np.ndarray, str]:
+    """Build a PyVista ``StructuredGrid`` slice plane sampled through ``engine.sample``."""
+    axis_key = axis.strip().lower()
+    axis_map = {"x": (0, 1, 2), "y": (1, 0, 2), "z": (2, 0, 1)}
+    if axis_key not in axis_map:
+        raise ValueError(f"slice_axis must be 'x', 'y', or 'z', got {axis!r}")
+    res = int(resolution)
+    if res < 2:
+        raise ValueError(f"slice_resolution must be >= 2, got {resolution}")
+
+    fixed_idx, u_idx, v_idx = axis_map[axis_key]
+    plane_offset = float(0.5 * (lo[fixed_idx] + hi[fixed_idx])) if offset is None else float(offset)
+
+    u_vals = np.linspace(float(lo[u_idx]), float(hi[u_idx]), res)
+    v_vals = np.linspace(float(lo[v_idx]), float(hi[v_idx]), res)
+    u_grid, v_grid = np.meshgrid(u_vals, v_vals, indexing="ij")
+
+    coords: list[np.ndarray] = [
+        np.empty((res, res, 1), dtype=float),
+        np.empty((res, res, 1), dtype=float),
+        np.empty((res, res, 1), dtype=float),
+    ]
+    coords[fixed_idx] = np.full((res, res, 1), plane_offset, dtype=float)
+    coords[u_idx] = u_grid[:, :, None]
+    coords[v_idx] = v_grid[:, :, None]
+
+    grid = pv.StructuredGrid(coords[0], coords[1], coords[2])
+    slice_points = np.asarray(grid.points, dtype=float).copy()
+    field, magnitude = _sample_b_and_magnitude(engine, case, slice_points)
+    grid.point_data["B"] = field
+    grid.point_data["B_magnitude"] = magnitude
+    title = f"|B| ({QUANTITY_UNITS['B']})"
+    return grid, slice_points, magnitude, title
+
+
+def _default_streamline_seeds(case: Case, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """Return case probe coordinates when present, otherwise a 3x3 mid-plane seed grid."""
+    if case.probes:
+        return np.array([probe.point for probe in case.probes], dtype=float).reshape(-1, 3)
+    xs = np.linspace(float(lo[0] + 0.2 * (hi[0] - lo[0])), float(hi[0] - 0.2 * (hi[0] - lo[0])), 3)
+    ys = np.linspace(float(lo[1] + 0.2 * (hi[1] - lo[1])), float(hi[1] - 0.2 * (hi[1] - lo[1])), 3)
+    gx, gy = np.meshgrid(xs, ys, indexing="ij")
+    gz = np.full_like(gx, float(0.5 * (lo[2] + hi[2])))
+    return np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
+
+
+def _unit_field_directions(
+    engine: Any, case: Case, points: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(unit_B, valid_mask)`` at ``points``, marking zero/non-finite fields invalid."""
+    field, mag = _sample_b_and_magnitude(engine, case, points)
+    valid = np.all(np.isfinite(field), axis=1) & np.isfinite(mag) & (mag > 0.0)
+    dirs = np.zeros_like(field)
+    dirs[valid] = field[valid] / mag[valid, None]
+    return dirs, valid
+
+
+def _build_streamline_dataset(
+    pv: Any,
+    engine: Any,
+    case: Case,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    *,
+    steps: int,
+    seeds: Any | None,
+) -> tuple[Any, np.ndarray]:
+    """Integrate magnetic field lines with batched RK4 and return ``(PolyData, seeds)``."""
+    seed_arr = (
+        _default_streamline_seeds(case, lo, hi)
+        if seeds is None
+        else np.asarray(seeds, dtype=float).reshape(-1, 3)
+    )
+    if len(seed_arr) == 0:
+        return pv.PolyData(), seed_arr
+
+    extent = float(np.linalg.norm(hi - lo))
+    if extent <= 0.0:
+        extent = 1.0
+    step_size = extent / 100.0
+    n_steps = max(1, int(steps))
+
+    lines: list[list[np.ndarray]] = [[seed.copy()] for seed in seed_arr]
+    active_ids = np.arange(len(seed_arr), dtype=int)
+    pos = seed_arr.copy()
+
+    for _ in range(n_steps):
+        if len(active_ids) == 0:
+            break
+        k1, ok1 = _unit_field_directions(engine, case, pos)
+        if not np.any(ok1):
+            break
+        active_ids, pos, k1 = active_ids[ok1], pos[ok1], k1[ok1]
+
+        k2, ok2 = _unit_field_directions(engine, case, pos + 0.5 * step_size * k1)
+        if not np.any(ok2):
+            break
+        active_ids, pos, k1, k2 = active_ids[ok2], pos[ok2], k1[ok2], k2[ok2]
+
+        k3, ok3 = _unit_field_directions(engine, case, pos + 0.5 * step_size * k2)
+        if not np.any(ok3):
+            break
+        active_ids, pos, k1, k2, k3 = (
+            active_ids[ok3],
+            pos[ok3],
+            k1[ok3],
+            k2[ok3],
+            k3[ok3],
+        )
+
+        k4, ok4 = _unit_field_directions(engine, case, pos + step_size * k3)
+        if not np.any(ok4):
+            break
+        active_ids, pos, k1, k2, k3, k4 = (
+            active_ids[ok4],
+            pos[ok4],
+            k1[ok4],
+            k2[ok4],
+            k3[ok4],
+            k4[ok4],
+        )
+
+        p_next = pos + (step_size / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+        in_bounds = np.all(np.isfinite(p_next), axis=1) & np.all(
+            (p_next >= lo) & (p_next <= hi), axis=1
+        )
+        if not np.any(in_bounds):
+            break
+        active_ids = active_ids[in_bounds]
+        pos = p_next[in_bounds]
+        for idx, pt in zip(active_ids, pos, strict=True):
+            lines[int(idx)].append(pt.copy())
+
+    valid_lines = [np.vstack(pts) for pts in lines if len(pts) >= 2]
+    if not valid_lines:
+        return pv.PolyData(), seed_arr
+
+    all_points = np.vstack(valid_lines)
+    connectivity: list[int] = []
+    offset = 0
+    for line_pts in valid_lines:
+        count = len(line_pts)
+        connectivity.append(count)
+        connectivity.extend(range(offset, offset + count))
+        offset += count
+    poly = pv.PolyData(all_points, lines=np.asarray(connectivity, dtype=np.int64))
+    return poly, seed_arr
+
+
+def _build_iso_dataset(
+    pv: Any,
+    engine: Any,
+    case: Case,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    *,
+    resolution: int,
+    iso_value: float | None,
+) -> tuple[Any, np.ndarray, np.ndarray, float | None, Any, str]:
+    """Sample ``|B|`` on a 3D ``ImageData`` grid and extract an iso-surface ``PolyData``."""
+    res = int(resolution)
+    if res < 2:
+        raise ValueError(f"volume_resolution must be >= 2, got {resolution}")
+
+    spacing = (hi - lo) / float(res - 1)
+    volume = pv.ImageData(
+        dimensions=(res, res, res),
+        spacing=(float(spacing[0]), float(spacing[1]), float(spacing[2])),
+        origin=(float(lo[0]), float(lo[1]), float(lo[2])),
+    )
+    volume_points = np.asarray(volume.points, dtype=float).copy()
+    _, volume_values = _sample_b_and_magnitude(engine, case, volume_points)
+    volume.point_data["B_magnitude"] = volume_values
+    title = f"|B| ({QUANTITY_UNITS['B']})"
+
+    finite_vals = volume_values[np.isfinite(volume_values)]
+    if iso_value is None:
+        chosen: float | None = 0.5 * float(np.max(finite_vals)) if len(finite_vals) else None
+    else:
+        chosen = float(iso_value)
+
+    if chosen is not None and len(finite_vals):
+        iso_mesh = volume.contour([chosen], scalars="B_magnitude")
+    else:
+        iso_mesh = pv.PolyData()
+    return volume, volume_points, volume_values, chosen, iso_mesh, title
+
+
 def _build_qt_classes() -> dict[str, Any]:
     if _QT_CLASSES:
         return _QT_CLASSES
@@ -451,20 +730,34 @@ def _build_qt_classes() -> dict[str, Any]:
         return _QtPlotter(parent)
 
     class FieldViewport(QtWidgets.QWidget):
-        """3D PyVista viewport showing component geometry, probes, and vector glyphs.
+        """3D PyVista viewport showing component geometry, probes, glyphs, and FR-051 visuals.
 
         In headless or ``QT_QPA_PLATFORM=offscreen`` sessions without a display context,
-        it constructs the genuine PyVista ``PolyData`` datasets in memory without claiming
+        it constructs the genuine PyVista datasets in memory without claiming
         a live OpenGL render took place.
         """
 
-        def __init__(self, parent: Any = None) -> None:
+        def __init__(self, parent: Any = None, *, engine: Engine | None = None) -> None:
             super().__init__(parent)
             self._pv = pv
+            self.engine: Engine = engine if engine is not None else _default_engine()
             self.component_meshes: list[tuple[str, Any]] = []
             self.probe_mesh: Any | None = None
             self.glyph_mesh: Any | None = None
             self.scalar_bar_title: str = ""
+            self.visual_notices: list[str] = []
+            self.slice_mesh: Any | None = None
+            self.slice_points: np.ndarray | None = None
+            self.slice_values: np.ndarray | None = None
+            self.slice_scalar_bar_title: str = ""
+            self.streamline_mesh: Any | None = None
+            self.streamline_seeds: np.ndarray | None = None
+            self.volume_mesh: Any | None = None
+            self.volume_points: np.ndarray | None = None
+            self.volume_values: np.ndarray | None = None
+            self.iso_value: float | None = None
+            self.iso_mesh: Any | None = None
+            self.iso_scalar_bar_title: str = ""
             self.is_rendering_live: bool = False
             self.plotter: Any | None = None
 
@@ -490,11 +783,31 @@ def _build_qt_classes() -> dict[str, Any]:
                     )
             layout.addWidget(self.status_label)
 
-        def update_scene(self, case: Case | None, result: Result | None = None) -> None:
+        def update_scene(
+            self,
+            case: Case | None,
+            result: Result | None = None,
+            visuals: VisualOptions | None = None,
+            *,
+            engine: Engine | None = None,
+        ) -> None:
             self.component_meshes = []
             self.probe_mesh = None
             self.glyph_mesh = None
             self.scalar_bar_title = ""
+            self.visual_notices = []
+            self.slice_mesh = None
+            self.slice_points = None
+            self.slice_values = None
+            self.slice_scalar_bar_title = ""
+            self.streamline_mesh = None
+            self.streamline_seeds = None
+            self.volume_mesh = None
+            self.volume_points = None
+            self.volume_values = None
+            self.iso_value = None
+            self.iso_mesh = None
+            self.iso_scalar_bar_title = ""
 
             if case is None:
                 if self.plotter is not None:
@@ -518,8 +831,103 @@ def _build_qt_classes() -> dict[str, Any]:
                 self.glyph_mesh = self.probe_mesh.glyph(orient="vector", scale=False, factor=factor)
                 self.scalar_bar_title = _scalar_bar_title(result)
 
+            if visuals is not None and (
+                visuals.show_slice or visuals.show_streamlines or visuals.show_iso
+            ):
+                active_engine = engine if engine is not None else self.engine
+                self._update_visual_layers(case, points, visuals, active_engine)
+
             self._render_if_live()
             self._update_status_text(case, result)
+
+        def _update_visual_layers(
+            self,
+            case: Case,
+            points: np.ndarray,
+            visuals: VisualOptions,
+            active_engine: Engine,
+        ) -> None:
+            if not _engine_supports_sampling(active_engine):
+                engine_id = active_engine.capabilities().engine_id
+                self.visual_notices.append(
+                    f"Field visualisation (slice/streamlines/iso-surfaces) is not available on "
+                    f"this engine ({engine_id}: no point sampler)."
+                )
+                return
+
+            lo, hi = _scene_bounds(self.component_meshes, points)
+            if visuals.show_slice:
+                try:
+                    (
+                        self.slice_mesh,
+                        self.slice_points,
+                        self.slice_values,
+                        self.slice_scalar_bar_title,
+                    ) = _build_slice_dataset(
+                        self._pv,
+                        active_engine,
+                        case,
+                        lo,
+                        hi,
+                        axis=visuals.slice_axis,
+                        offset=visuals.slice_offset,
+                        resolution=visuals.slice_resolution,
+                    )
+                except (EngineError, ValueError) as exc:
+                    self.slice_mesh = None
+                    self.slice_points = None
+                    self.slice_values = None
+                    self.slice_scalar_bar_title = ""
+                    self.visual_notices.append(
+                        f"Slice plane is not available on this engine ({exc})."
+                    )
+
+            if visuals.show_streamlines:
+                try:
+                    self.streamline_mesh, self.streamline_seeds = _build_streamline_dataset(
+                        self._pv,
+                        active_engine,
+                        case,
+                        lo,
+                        hi,
+                        steps=visuals.streamline_steps,
+                        seeds=visuals.streamline_seeds,
+                    )
+                except (EngineError, ValueError) as exc:
+                    self.streamline_mesh = None
+                    self.streamline_seeds = None
+                    self.visual_notices.append(
+                        f"Streamlines are not available on this engine ({exc})."
+                    )
+
+            if visuals.show_iso:
+                try:
+                    (
+                        self.volume_mesh,
+                        self.volume_points,
+                        self.volume_values,
+                        self.iso_value,
+                        self.iso_mesh,
+                        self.iso_scalar_bar_title,
+                    ) = _build_iso_dataset(
+                        self._pv,
+                        active_engine,
+                        case,
+                        lo,
+                        hi,
+                        resolution=visuals.volume_resolution,
+                        iso_value=visuals.iso_value,
+                    )
+                except (EngineError, ValueError) as exc:
+                    self.volume_mesh = None
+                    self.volume_points = None
+                    self.volume_values = None
+                    self.iso_value = None
+                    self.iso_mesh = None
+                    self.iso_scalar_bar_title = ""
+                    self.visual_notices.append(
+                        f"Iso-surfaces are not available on this engine ({exc})."
+                    )
 
         def _render_if_live(self) -> None:
             if not self.is_rendering_live or self.plotter is None:
@@ -527,6 +935,30 @@ def _build_qt_classes() -> dict[str, Any]:
             self.plotter.clear()
             for _, mesh in self.component_meshes:
                 self.plotter.add_mesh(mesh, color="steelblue", opacity=0.45, show_edges=True)
+            if self.slice_mesh is not None and self.slice_mesh.n_points > 0:
+                self.plotter.add_mesh(
+                    self.slice_mesh,
+                    scalars="B_magnitude",
+                    cmap="viridis",
+                    opacity=0.85,
+                    scalar_bar_args={"title": self.slice_scalar_bar_title},
+                )
+            if self.streamline_mesh is not None and self.streamline_mesh.n_points > 0:
+                self.plotter.add_mesh(self.streamline_mesh, color="gold", line_width=2)
+            if (
+                self.iso_mesh is not None
+                and self.iso_mesh.n_points > 0
+                and self.iso_mesh.n_cells > 0
+            ):
+                if "B_magnitude" in self.iso_mesh.point_data:
+                    self.plotter.add_mesh(
+                        self.iso_mesh,
+                        scalars="B_magnitude",
+                        opacity=0.45,
+                        scalar_bar_args={"title": self.iso_scalar_bar_title},
+                    )
+                else:
+                    self.plotter.add_mesh(self.iso_mesh, color="tomato", opacity=0.45)
             if self.probe_mesh is not None:
                 if "value" in self.probe_mesh.point_data:
                     self.plotter.add_mesh(
@@ -556,17 +988,39 @@ def _build_qt_classes() -> dict[str, Any]:
                 else "Headless mode (no live OpenGL render context; PyVista datasets built in memory)"
             )
             if result is None:
-                self.status_label.setText(
+                parts = [
                     f"{mode} — showing {len(self.component_meshes)} component(s) and "
-                    f"{len(case.probes)} unsolved probe point(s). Slices/iso-surfaces/streamlines "
-                    "are not implemented in v1."
-                )
+                    f"{len(case.probes)} unsolved probe point(s)."
+                ]
             else:
-                self.status_label.setText(
+                parts = [
                     f"{mode} — showing {len(self.component_meshes)} component(s), "
                     f"{len(case.probes)} probe(s) coloured by {self.scalar_bar_title}, and "
-                    "B-vector glyphs. Slices/iso-surfaces/streamlines are not implemented in v1."
+                    "B-vector glyphs."
+                ]
+
+            active_layers: list[str] = []
+            if self.slice_mesh is not None:
+                active_layers.append(
+                    f"slice {self.slice_scalar_bar_title} ({self.slice_mesh.n_points} pts)"
                 )
+            if self.streamline_mesh is not None:
+                active_layers.append(f"streamlines ({self.streamline_mesh.n_lines} line(s))")
+            if self.iso_mesh is not None:
+                unit = QUANTITY_UNITS["B"]
+                val_text = f"{self.iso_value:g} {unit}" if self.iso_value is not None else unit
+                active_layers.append(
+                    f"iso-surface |B| = {val_text} ({self.iso_mesh.n_cells} cell(s))"
+                )
+            if active_layers:
+                parts.append("Active visuals: " + ", ".join(active_layers) + ".")
+
+            unimpl = _unimplemented_visuals_notice()
+            if unimpl:
+                parts.append(unimpl)
+            if self.visual_notices:
+                parts.extend(self.visual_notices)
+            self.status_label.setText(" ".join(parts))
 
         def closeEvent(self, event: Any) -> None:
             if self.plotter is not None:
@@ -720,8 +1174,56 @@ def _build_qt_classes() -> dict[str, Any]:
 
             view_group = QtWidgets.QGroupBox("3D Field View (PyVista)")
             view_layout = QtWidgets.QVBoxLayout(view_group)
-            self.viewport = FieldViewport(self)
-            view_layout.addWidget(self.viewport)
+
+            visual_box = QtWidgets.QGroupBox("Visualisation (FR-051)")
+            visual_layout = QtWidgets.QGridLayout(visual_box)
+
+            self.slice_checkbox = QtWidgets.QCheckBox("Slice plane")
+            self.slice_checkbox.setChecked(False)
+            self.slice_axis_combo = QtWidgets.QComboBox()
+            self.slice_axis_combo.addItem("x", "x")
+            self.slice_axis_combo.addItem("y", "y")
+            self.slice_axis_combo.addItem("z", "z")
+            self.slice_axis_combo.setCurrentIndex(2)
+            self.slice_offset_spin = QtWidgets.QDoubleSpinBox()
+            self.slice_offset_spin.setRange(-1e6, 1e6)
+            self.slice_offset_spin.setDecimals(6)
+            self.slice_offset_spin.setSingleStep(0.01)
+            self.slice_offset_spin.setSuffix(" m")
+
+            self.streamlines_checkbox = QtWidgets.QCheckBox("Streamlines")
+            self.streamlines_checkbox.setChecked(False)
+
+            self.iso_checkbox = QtWidgets.QCheckBox("Iso-surfaces of |B|")
+            self.iso_checkbox.setChecked(False)
+            self.iso_value_spin = QtWidgets.QDoubleSpinBox()
+            self.iso_value_spin.setRange(0.0, 1e6)
+            self.iso_value_spin.setDecimals(9)
+            self.iso_value_spin.setSingleStep(0.01)
+            self.iso_value_spin.setSuffix(" T")
+            self.iso_value_spin.setSpecialValueText("auto")
+            self.iso_value_spin.setValue(0.0)
+
+            visual_layout.addWidget(self.slice_checkbox, 0, 0)
+            visual_layout.addWidget(QtWidgets.QLabel("Axis:"), 0, 1)
+            visual_layout.addWidget(self.slice_axis_combo, 0, 2)
+            visual_layout.addWidget(QtWidgets.QLabel("Offset:"), 0, 3)
+            visual_layout.addWidget(self.slice_offset_spin, 0, 4)
+            visual_layout.addWidget(self.streamlines_checkbox, 1, 0)
+            visual_layout.addWidget(self.iso_checkbox, 1, 1, 1, 2)
+            visual_layout.addWidget(QtWidgets.QLabel("Value:"), 1, 3)
+            visual_layout.addWidget(self.iso_value_spin, 1, 4)
+            view_layout.addWidget(visual_box)
+
+            self.viewport = FieldViewport(self, engine=self.engine)
+            view_layout.addWidget(self.viewport, stretch=1)
+
+            self.slice_checkbox.toggled.connect(self._on_visual_options_changed)
+            self.slice_axis_combo.currentIndexChanged.connect(self._on_slice_axis_changed)
+            self.slice_offset_spin.valueChanged.connect(self._on_visual_options_changed)
+            self.streamlines_checkbox.toggled.connect(self._on_visual_options_changed)
+            self.iso_checkbox.toggled.connect(self._on_visual_options_changed)
+            self.iso_value_spin.valueChanged.connect(self._on_visual_options_changed)
 
             splitter.addWidget(left_panel)
             splitter.addWidget(view_group)
@@ -749,6 +1251,7 @@ def _build_qt_classes() -> dict[str, Any]:
             self.case_file = resolved_file
             self.result = None
             self.problems = ()
+            self._sync_slice_offset_to_midplane()
             self._refresh_all()
             self.statusBar().showMessage(f"Loaded case {loaded.name}")
             return loaded
@@ -803,7 +1306,12 @@ def _build_qt_classes() -> dict[str, Any]:
                     self._refresh_probes()
                     self._refresh_problems()
                     self._refresh_provenance()
-                    self.viewport.update_scene(self.case, result=None)
+                    self.viewport.update_scene(
+                        self.case,
+                        result=None,
+                        visuals=self.visual_options(),
+                        engine=self.engine,
+                    )
                     self.statusBar().showMessage(f"Solve blocked: {exc}")
                     return None
 
@@ -814,7 +1322,12 @@ def _build_qt_classes() -> dict[str, Any]:
                 self._refresh_probes()
                 self._refresh_problems()
                 self._refresh_provenance()
-                self.viewport.update_scene(self.case, result=None)
+                self.viewport.update_scene(
+                    self.case,
+                    result=None,
+                    visuals=self.visual_options(),
+                    engine=self.engine,
+                )
                 self.statusBar().showMessage(
                     f"Solve blocked: {len(errors_in(validation))} validation error(s)."
                 )
@@ -828,7 +1341,12 @@ def _build_qt_classes() -> dict[str, Any]:
                 self._refresh_probes()
                 self._refresh_problems()
                 self._refresh_provenance()
-                self.viewport.update_scene(self.case, result=None)
+                self.viewport.update_scene(
+                    self.case,
+                    result=None,
+                    visuals=self.visual_options(),
+                    engine=self.engine,
+                )
                 self.statusBar().showMessage(f"Engine error: {exc}")
                 return None
 
@@ -837,7 +1355,12 @@ def _build_qt_classes() -> dict[str, Any]:
             self._refresh_probes()
             self._refresh_problems()
             self._refresh_provenance()
-            self.viewport.update_scene(self.case, result=result)
+            self.viewport.update_scene(
+                self.case,
+                result=result,
+                visuals=self.visual_options(),
+                engine=self.engine,
+            )
             self.statusBar().showMessage(
                 f"Solved {self.case.name} ({result.engine_id} {result.engine_version}, "
                 f"rung {result.rung})"
@@ -874,6 +1397,42 @@ def _build_qt_classes() -> dict[str, Any]:
                 self.problems_list.item(row).text() for row in range(self.problems_list.count())
             ]
 
+        def visual_options(self) -> VisualOptions:
+            """Return the currently selected :class:`VisualOptions` from the UI controls."""
+            iso_val = float(self.iso_value_spin.value())
+            return VisualOptions(
+                show_slice=self.slice_checkbox.isChecked(),
+                slice_axis=str(self.slice_axis_combo.currentData() or "z"),
+                slice_offset=float(self.slice_offset_spin.value()),
+                show_streamlines=self.streamlines_checkbox.isChecked(),
+                show_iso=self.iso_checkbox.isChecked(),
+                iso_value=None if iso_val <= 0.0 else iso_val,
+            )
+
+        def _sync_slice_offset_to_midplane(self) -> None:
+            if self.case is None:
+                mid = 0.0
+            else:
+                lo, hi = _case_scene_bounds(self.viewport._pv, self.case)
+                axis = str(self.slice_axis_combo.currentData() or "z")
+                axis_idx = {"x": 0, "y": 1, "z": 2}[axis]
+                mid = float(0.5 * (lo[axis_idx] + hi[axis_idx]))
+            self.slice_offset_spin.blockSignals(True)
+            self.slice_offset_spin.setValue(mid)
+            self.slice_offset_spin.blockSignals(False)
+
+        def _on_slice_axis_changed(self) -> None:
+            self._sync_slice_offset_to_midplane()
+            self._on_visual_options_changed()
+
+        def _on_visual_options_changed(self) -> None:
+            self.viewport.update_scene(
+                self.case,
+                result=self.result,
+                visuals=self.visual_options(),
+                engine=self.engine,
+            )
+
         def _refresh_all(self) -> None:
             has_case = self.case is not None
             self.run_button.setEnabled(has_case)
@@ -886,7 +1445,12 @@ def _build_qt_classes() -> dict[str, Any]:
             self._refresh_expected()
             self._refresh_problems()
             self._refresh_provenance()
-            self.viewport.update_scene(self.case, result=self.result)
+            self.viewport.update_scene(
+                self.case,
+                result=self.result,
+                visuals=self.visual_options(),
+                engine=self.engine,
+            )
 
         def _refresh_header(self) -> None:
             if self.case is None:

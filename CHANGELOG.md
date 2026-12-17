@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **M8 Phase A — FR-051 3D field visualisation (`src/magwave/gui.py`, `tools/gui_walkthrough.py`, `tests/test_gui_visualisation.py`)**: added opt-in controls under **Visualisation (FR-051)** for a slice plane (`x`/`y`/`z` axis and offset, `41 x 41` `StructuredGrid`, `|B| (T)` colour bar), batched RK4 field-line streamlines (`PolyData`), and `|B| (T)` iso-surfaces (`21 x 21 x 21` `ImageData` + `.contour`), all sampled through `engine.sample(case, points)` with an explicit `not available on this engine` refusal on engines without a point sampler, item-by-item shrinking of the `"not implemented in v1"` status notice, extended offscreen walkthrough steps (`04-slice.png`, `05-streamlines.png`, `06-iso.png`), and seven offscreen tests. Visual layer only: solver, CLI, schema, results artefacts, and benchmarks are unchanged.
+
 ## [0.2.0] - 2026-12-16
 
 Tier 2 lands: 3D magnetostatics through the Elmer engine adapter, closing milestone M7. Tier 0 and
