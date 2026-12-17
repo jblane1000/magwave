@@ -63,7 +63,13 @@ def test_gui_walkthrough_solve_dipole(tmp_path: Path) -> None:
     assert repr(expected_solved) in verdict_line
     assert "1.6e-06" in verdict_line
 
-    for name in ("01-loaded.png", "03-after-run.png"):
+    for name in (
+        "01-loaded.png",
+        "03-after-run.png",
+        "04-slice.png",
+        "05-streamlines.png",
+        "06-iso.png",
+    ):
         shot_path = (tmp_path / name).resolve()
         assert shot_path.is_file(), f"missing screenshot {shot_path}"
         assert shot_path.stat().st_size > 0, f"empty screenshot {shot_path}"

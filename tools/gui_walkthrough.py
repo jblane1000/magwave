@@ -201,8 +201,11 @@ def run_walkthrough(case_path: Path, shots_dir: Path) -> int:
         print(f"FAIL: case file not found: {case_path}")
         return 1
 
+    import numpy as np
+
     import magwave.gui as gui
     from magwave.cases import Case
+    from magwave.engines import MagpylibEngine
 
     try:
         case = Case.from_json(case_path.read_text(encoding="utf-8"))
@@ -258,6 +261,103 @@ def run_walkthrough(case_path: Path, shots_dir: Path) -> int:
                 print(f"problem: {problem}")
             print("FAIL: no solved probe value in probes_table after clicking Run")
             return 1
+
+        # FR-051 visual layers: slice plane, streamlines, iso-surface (opt-in controls)
+        viewport = window.viewport
+        sampler = MagpylibEngine()
+
+        window.slice_checkbox.setChecked(True)
+        _pump(app, rounds=20)
+        _capture_widget(window, resolved_shots / "04-slice.png")
+        if (
+            viewport.slice_mesh is None
+            or viewport.slice_mesh.n_points <= 0
+            or viewport.slice_points is None
+            or viewport.slice_values is None
+            or len(viewport.slice_values) == 0
+        ):
+            print("FAIL: slice dataset is empty after enabling slice_checkbox")
+            return 1
+        if (
+            "|B|" not in viewport.slice_scalar_bar_title
+            or "T" not in viewport.slice_scalar_bar_title
+        ):
+            print(
+                f"FAIL: slice_scalar_bar_title missing quantity/unit: "
+                f"{viewport.slice_scalar_bar_title!r}"
+            )
+            return 1
+        expected_slice = np.linalg.norm(sampler.sample(case, viewport.slice_points), axis=1)
+        if not np.allclose(viewport.slice_values, expected_slice, rtol=1e-9, atol=0.0):
+            print("FAIL: slice_values do not match MagpylibEngine.sample(case, slice_points)")
+            return 1
+        max_slice_b = float(np.nanmax(viewport.slice_values))
+        print(
+            f"visual: slice points={len(viewport.slice_values)} max_|B|={max_slice_b:.6g} T "
+            f"title={viewport.slice_scalar_bar_title!r}"
+        )
+
+        window.streamlines_checkbox.setChecked(True)
+        _pump(app, rounds=20)
+        _capture_widget(window, resolved_shots / "05-streamlines.png")
+        if (
+            viewport.streamline_mesh is None
+            or viewport.streamline_mesh.n_points <= 0
+            or len(viewport.streamline_mesh.lines) <= 0
+        ):
+            print("FAIL: streamline_mesh is empty after enabling streamlines_checkbox")
+            return 1
+        print(
+            f"visual: streamlines points={viewport.streamline_mesh.n_points} "
+            f"lines={viewport.streamline_mesh.n_lines}"
+        )
+
+        window.iso_checkbox.setChecked(True)
+        _pump(app, rounds=20)
+        if viewport.volume_values is None or len(viewport.volume_values) == 0:
+            print("FAIL: volume_values is empty after enabling iso_checkbox")
+            return 1
+        finite_vol = viewport.volume_values[np.isfinite(viewport.volume_values)]
+        if len(finite_vol) == 0:
+            print("FAIL: volume_values has no finite values")
+            return 1
+        vmin = float(np.min(finite_vol))
+        vmax = float(np.max(finite_vol))
+        candidates = [
+            round(0.5 * vmax, 9),
+            round(0.25 * vmax, 9),
+            round(0.1 * vmax, 9),
+            round(float(np.median(finite_vol)), 9),
+        ]
+        chosen_iso = next(
+            (c for c in candidates if vmin < c < vmax and c > 0.0),
+            round(0.5 * (vmin + vmax), 9),
+        )
+        window.iso_value_spin.setValue(chosen_iso)
+        _pump(app, rounds=20)
+        if viewport.iso_mesh is None or viewport.iso_mesh.n_cells <= 0:
+            for c in candidates:
+                if vmin < c < vmax and c > 0.0:
+                    window.iso_value_spin.setValue(c)
+                    _pump(app, rounds=20)
+                    if viewport.iso_mesh is not None and viewport.iso_mesh.n_cells > 0:
+                        break
+        _capture_widget(window, resolved_shots / "06-iso.png")
+        if (
+            viewport.iso_mesh is None
+            or viewport.iso_mesh.n_points <= 0
+            or viewport.iso_mesh.n_cells <= 0
+        ):
+            print("FAIL: iso_mesh is empty after setting iso_value_spin")
+            return 1
+        status_text = viewport.status_label.text()
+        if "not implemented in v1" in status_text.lower():
+            print(f"FAIL: status text still reports 'not implemented in v1': {status_text!r}")
+            return 1
+        print(
+            f"visual: iso value={viewport.iso_value:.6g} T "
+            f"points={viewport.iso_mesh.n_points} cells={viewport.iso_mesh.n_cells}"
+        )
 
         checks: list[tuple[str, float, float, float, float, bool]] = []
         for idx, (qty, comp, solved, _raw) in enumerate(probe_rows):
