@@ -72,6 +72,7 @@ _ALL_VISUAL_LAYERS: tuple[tuple[str, str], ...] = (
     ("streamlines", "streamlines"),
 )
 IMPLEMENTED_VISUALS: frozenset[str] = frozenset({"slice", "streamlines", "iso_surfaces"})
+ISO_AUTO_PERCENTILE: float = 90.0
 
 
 def _unimplemented_visuals_notice(
@@ -671,8 +672,20 @@ def _build_iso_dataset(
     title = f"|B| ({QUANTITY_UNITS['B']})"
 
     finite_vals = volume_values[np.isfinite(volume_values)]
+    chosen: float | None
     if iso_value is None:
-        chosen: float | None = 0.5 * float(np.max(finite_vals)) if len(finite_vals) else None
+        if len(finite_vals):
+            p = float(np.percentile(finite_vals, ISO_AUTO_PERCENTILE))
+            vmin = float(np.min(finite_vals))
+            vmax = float(np.max(finite_vals))
+            if vmin < p < vmax:
+                chosen = p
+            elif vmin < vmax:
+                chosen = 0.5 * (vmin + vmax)
+            else:
+                chosen = None
+        else:
+            chosen = None
     else:
         chosen = float(iso_value)
 
@@ -929,14 +942,11 @@ def _build_qt_classes() -> dict[str, Any]:
                         f"Iso-surfaces are not available on this engine ({exc})."
                     )
 
-        def _render_if_live(self) -> None:
-            if not self.is_rendering_live or self.plotter is None:
-                return
-            self.plotter.clear()
+        def _populate_plotter(self, plotter: Any, *, include_overlays: bool = True) -> None:
             for _, mesh in self.component_meshes:
-                self.plotter.add_mesh(mesh, color="steelblue", opacity=0.45, show_edges=True)
+                plotter.add_mesh(mesh, color="steelblue", opacity=0.45, show_edges=True)
             if self.slice_mesh is not None and self.slice_mesh.n_points > 0:
-                self.plotter.add_mesh(
+                plotter.add_mesh(
                     self.slice_mesh,
                     scalars="B_magnitude",
                     cmap="viridis",
@@ -944,24 +954,28 @@ def _build_qt_classes() -> dict[str, Any]:
                     scalar_bar_args={"title": self.slice_scalar_bar_title},
                 )
             if self.streamline_mesh is not None and self.streamline_mesh.n_points > 0:
-                self.plotter.add_mesh(self.streamline_mesh, color="gold", line_width=2)
+                plotter.add_mesh(self.streamline_mesh, color="gold", line_width=2)
             if (
                 self.iso_mesh is not None
                 and self.iso_mesh.n_points > 0
                 and self.iso_mesh.n_cells > 0
             ):
                 if "B_magnitude" in self.iso_mesh.point_data:
-                    self.plotter.add_mesh(
+                    plotter.add_mesh(
                         self.iso_mesh,
                         scalars="B_magnitude",
                         opacity=0.45,
                         scalar_bar_args={"title": self.iso_scalar_bar_title},
                     )
                 else:
-                    self.plotter.add_mesh(self.iso_mesh, color="tomato", opacity=0.45)
+                    plotter.add_mesh(self.iso_mesh, color="tomato", opacity=0.45)
+            if not include_overlays:
+                plotter.add_axes()
+                plotter.reset_camera()
+                return
             if self.probe_mesh is not None:
                 if "value" in self.probe_mesh.point_data:
-                    self.plotter.add_mesh(
+                    plotter.add_mesh(
                         self.probe_mesh,
                         scalars="value",
                         render_points_as_spheres=True,
@@ -969,17 +983,40 @@ def _build_qt_classes() -> dict[str, Any]:
                         scalar_bar_args={"title": self.scalar_bar_title},
                     )
                 else:
-                    self.plotter.add_mesh(
+                    plotter.add_mesh(
                         self.probe_mesh,
                         color="crimson",
                         render_points_as_spheres=True,
                         point_size=12,
                     )
             if self.glyph_mesh is not None and self.glyph_mesh.n_points > 0:
-                self.plotter.add_mesh(self.glyph_mesh, color="darkorange")
-            self.plotter.add_axes()
-            self.plotter.reset_camera()
+                plotter.add_mesh(self.glyph_mesh, color="darkorange")
+            plotter.add_axes()
+            plotter.reset_camera()
+
+        def _render_if_live(self) -> None:
+            if not self.is_rendering_live or self.plotter is None:
+                return
+            self.plotter.clear()
+            self._populate_plotter(self.plotter)
             self.plotter.render()
+
+        def render_offscreen(
+            self,
+            path: str | Path,
+            *,
+            window_size: tuple[int, int] = (1024, 768),
+        ) -> Path:
+            """Render the current in-memory datasets off-screen via PyVista to a PNG file."""
+            resolved_path = Path(path).resolve()
+            resolved_path.parent.mkdir(parents=True, exist_ok=True)
+            plotter = self._pv.Plotter(off_screen=True, window_size=window_size)
+            try:
+                self._populate_plotter(plotter, include_overlays=False)
+                plotter.screenshot(str(resolved_path))
+            finally:
+                plotter.close()
+            return resolved_path
 
         def _update_status_text(self, case: Case, result: Result | None) -> None:
             mode = (
