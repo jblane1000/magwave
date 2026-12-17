@@ -12,7 +12,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +27,37 @@ from .cases import (
     Dipole,
     Magnet,
 )
-from .engines.base import Engine, EngineError, Problem, Result, errors_in
+from .engines.base import Engine, EngineError, Problem, Result, errors_in, raise_on_errors
+from .figures import (
+    _DEFAULT_COMPONENT_COLOR,
+    _DEFAULT_COMPONENT_OPACITY,
+    FigureError,
+    Steel,
+    VisualOptions,
+    _build_iso_dataset,
+    _build_slice_dataset,
+    _build_streamline_dataset,
+    _case_scene_bounds,
+    _component_mesh,
+    _engine_supports_sampling,
+    _scene_bounds,
+    _scene_extent,
+    figure_links,
+    populate_plotter,
+    render_figures,
+)
+from .figures import (
+    ISO_AUTO_PERCENTILE as ISO_AUTO_PERCENTILE,
+)
+from .figures import (
+    _default_streamline_seeds as _default_streamline_seeds,
+)
+from .figures import (
+    _sample_b_and_magnitude as _sample_b_and_magnitude,
+)
+from .figures import (
+    _unit_field_directions as _unit_field_directions,
+)
 from .report import display_case_file, render_report
 
 MISSING_GUI_MESSAGE = (
@@ -72,10 +102,7 @@ _ALL_VISUAL_LAYERS: tuple[tuple[str, str], ...] = (
     ("streamlines", "streamlines"),
 )
 IMPLEMENTED_VISUALS: frozenset[str] = frozenset({"slice", "streamlines", "iso_surfaces"})
-ISO_AUTO_PERCENTILE: float = 90.0
 
-_DEFAULT_COMPONENT_COLOR: str = "steelblue"
-_DEFAULT_COMPONENT_OPACITY: float = 0.45
 _SELECTED_COMPONENT_COLOR: str = "orangered"
 _SELECTED_COMPONENT_OPACITY: float = 0.85
 _OPEN_MESH_PICK_TOL_FRACTION: float = 0.05
@@ -450,47 +477,12 @@ def _unimplemented_visuals_notice(
     return f"{joined[0].upper()}{joined[1:]} are not implemented in v1."
 
 
-@dataclass(frozen=True)
-class VisualOptions:
-    """Opt-in FR-051 field visualisation settings for :class:`FieldViewport`."""
-
-    show_slice: bool = False
-    slice_axis: str = "z"
-    slice_offset: float | None = None
-    show_streamlines: bool = False
-    show_iso: bool = False
-    iso_value: float | None = None
-    slice_resolution: int = 41
-    volume_resolution: int = 21
-    streamline_steps: int = 200
-    streamline_seeds: Any | None = None
-
-
 class MissingGuiError(RuntimeError):
     """Raised when the desktop UI is unavailable due to a missing ``gui`` extra or system library."""
 
 
 class RoleAssignmentError(ValueError):
     """Raised when a requested component role/kind change is forbidden by the case model."""
-
-
-@dataclass(frozen=True)
-class Steel:
-    """Placeholder permeable-material body used to exercise capability-gap validation (FR-041).
-
-    The Tier 0 analytic engine cannot model permeable material and rejects any case
-    containing a :class:`Steel` component via :meth:`Engine.validate`.
-    """
-
-    kind: str = "cuboid"
-    dims: Mapping[str, float] = None  # type: ignore[assignment]
-    mu_r: float = 1000.0
-    center: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    name: str = ""
-
-    def __post_init__(self) -> None:
-        if self.dims is None:
-            object.__setattr__(self, "dims", {"size_x": 0.02, "size_y": 0.02, "size_z": 0.02})
 
 
 def with_component(case: Case, component: Any, index: int = 0) -> Case:
@@ -714,69 +706,6 @@ def convert_component_role(component: Any, target: str) -> Any:
     )
 
 
-def _component_mesh(pv: Any, component: Any) -> Any:
-    cx, cy, cz = component.center
-    if isinstance(component, Magnet):
-        dims = component.dims
-        if component.kind == "cuboid":
-            hx = 0.5 * dims["size_x"]
-            hy = 0.5 * dims["size_y"]
-            hz = 0.5 * dims["size_z"]
-            return pv.Box(bounds=(cx - hx, cx + hx, cy - hy, cy + hy, cz - hz, cz + hz))
-        if component.kind == "cylinder":
-            return pv.Cylinder(
-                center=component.center,
-                direction=(0.0, 0.0, 1.0),
-                radius=dims["radius"],
-                height=dims["length"],
-            )
-        if component.kind == "sphere":
-            return pv.Sphere(radius=dims["radius"], center=component.center)
-        height = max(2.0 * dims["outer_radius"], 0.01)
-        outer = pv.Cylinder(
-            center=component.center,
-            direction=(0.0, 0.0, 1.0),
-            radius=dims["outer_radius"],
-            height=height,
-            capping=False,
-        )
-        inner = pv.Cylinder(
-            center=component.center,
-            direction=(0.0, 0.0, 1.0),
-            radius=dims["inner_radius"],
-            height=height,
-            capping=False,
-        )
-        return outer + inner
-    if isinstance(component, Coil):
-        dims = component.dims
-        if component.kind == "loop":
-            loop = pv.Circle(radius=dims["radius"])
-            loop.translate(component.center, inplace=True)
-            return loop
-        return pv.Cylinder(
-            center=component.center,
-            direction=(0.0, 0.0, 1.0),
-            radius=dims["outer_radius"],
-            height=dims["length"],
-            capping=False,
-        )
-    if isinstance(component, Steel):
-        dims = component.dims
-        if component.kind == "cylinder" and "radius" in dims and "length" in dims:
-            return pv.Cylinder(
-                center=component.center,
-                direction=(0.0, 0.0, 1.0),
-                radius=dims["radius"],
-                height=dims["length"],
-            )
-        hx = 0.5 * dims.get("size_x", 0.02)
-        hy = 0.5 * dims.get("size_y", 0.02)
-        hz = 0.5 * dims.get("size_z", 0.02)
-        return pv.Box(bounds=(cx - hx, cx + hx, cy - hy, cy + hy, cz - hz, cz + hz))
-    return pv.Sphere(radius=0.03, center=component.center)
-
-
 def _closest_point_distance(mesh: Any, pt: np.ndarray) -> float | None:
     """Return Euclidean distance from ``pt`` to the closest point on ``mesh``."""
     query = tuple(float(coord) for coord in pt)
@@ -948,278 +877,6 @@ def _scalar_bar_title(result: Result | None) -> str:
         if item not in seen:
             seen.append(item)
     return ", ".join(seen)
-
-
-def _scene_extent(component_meshes: list[tuple[str, Any]], points: np.ndarray) -> float:
-    coords: list[np.ndarray] = []
-    if len(points):
-        coords.append(points)
-    for _, mesh in component_meshes:
-        xmin, xmax, ymin, ymax, zmin, zmax = mesh.bounds
-        coords.append(np.array([[xmin, ymin, zmin], [xmax, ymax, zmax]], dtype=float))
-    if not coords:
-        return 1.0
-    stacked = np.vstack(coords)
-    span = np.max(stacked, axis=0) - np.min(stacked, axis=0)
-    diag = float(np.linalg.norm(span))
-    return diag if diag > 0.0 else 1.0
-
-
-def _scene_bounds(
-    component_meshes: list[tuple[str, Any]], points: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return padded ``(lo, hi)`` 3D scene bounds covering components and probe points."""
-    coords: list[np.ndarray] = []
-    if len(points):
-        coords.append(np.asarray(points, dtype=float).reshape(-1, 3))
-    for _, mesh in component_meshes:
-        xmin, xmax, ymin, ymax, zmin, zmax = mesh.bounds
-        coords.append(np.array([[xmin, ymin, zmin], [xmax, ymax, zmax]], dtype=float))
-    if not coords:
-        return np.array([-0.5, -0.5, -0.5], dtype=float), np.array([0.5, 0.5, 0.5], dtype=float)
-    stacked = np.vstack(coords)
-    raw_lo = np.min(stacked, axis=0)
-    raw_hi = np.max(stacked, axis=0)
-    mid = 0.5 * (raw_lo + raw_hi)
-    span = raw_hi - raw_lo
-    max_span = float(np.max(span))
-    if max_span <= 0.0:
-        max_span = 1.0
-    half = np.maximum(0.5 * span, 0.25 * max_span) * 1.25
-    return mid - half, mid + half
-
-
-def _case_scene_bounds(pv: Any, case: Case) -> tuple[np.ndarray, np.ndarray]:
-    component_meshes = [
-        (getattr(component, "name", "") or f"#{idx}", _component_mesh(pv, component))
-        for idx, component in enumerate(case.components)
-    ]
-    points = np.array([probe.point for probe in case.probes], dtype=float)
-    return _scene_bounds(component_meshes, points)
-
-
-def _engine_supports_sampling(engine: Any) -> bool:
-    """Return ``True`` when ``engine`` exposes a callable ``sample(case, points)`` method."""
-    return callable(getattr(engine, "sample", None))
-
-
-def _sample_b_and_magnitude(
-    engine: Any, case: Case, points: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Sample ``B`` in tesla via ``engine.sample`` and return ``(B_vectors, |B|)``."""
-    field = np.asarray(engine.sample(case, points), dtype=float).reshape(-1, 3)
-    magnitude = np.linalg.norm(field, axis=1)
-    return field, magnitude
-
-
-def _build_slice_dataset(
-    pv: Any,
-    engine: Any,
-    case: Case,
-    lo: np.ndarray,
-    hi: np.ndarray,
-    *,
-    axis: str,
-    offset: float | None,
-    resolution: int,
-) -> tuple[Any, np.ndarray, np.ndarray, str]:
-    """Build a PyVista ``StructuredGrid`` slice plane sampled through ``engine.sample``."""
-    axis_key = axis.strip().lower()
-    axis_map = {"x": (0, 1, 2), "y": (1, 0, 2), "z": (2, 0, 1)}
-    if axis_key not in axis_map:
-        raise ValueError(f"slice_axis must be 'x', 'y', or 'z', got {axis!r}")
-    res = int(resolution)
-    if res < 2:
-        raise ValueError(f"slice_resolution must be >= 2, got {resolution}")
-
-    fixed_idx, u_idx, v_idx = axis_map[axis_key]
-    plane_offset = float(0.5 * (lo[fixed_idx] + hi[fixed_idx])) if offset is None else float(offset)
-
-    u_vals = np.linspace(float(lo[u_idx]), float(hi[u_idx]), res)
-    v_vals = np.linspace(float(lo[v_idx]), float(hi[v_idx]), res)
-    u_grid, v_grid = np.meshgrid(u_vals, v_vals, indexing="ij")
-
-    coords: list[np.ndarray] = [
-        np.empty((res, res, 1), dtype=float),
-        np.empty((res, res, 1), dtype=float),
-        np.empty((res, res, 1), dtype=float),
-    ]
-    coords[fixed_idx] = np.full((res, res, 1), plane_offset, dtype=float)
-    coords[u_idx] = u_grid[:, :, None]
-    coords[v_idx] = v_grid[:, :, None]
-
-    grid = pv.StructuredGrid(coords[0], coords[1], coords[2])
-    slice_points = np.asarray(grid.points, dtype=float).copy()
-    field, magnitude = _sample_b_and_magnitude(engine, case, slice_points)
-    grid.point_data["B"] = field
-    grid.point_data["B_magnitude"] = magnitude
-    title = f"|B| ({QUANTITY_UNITS['B']})"
-    return grid, slice_points, magnitude, title
-
-
-def _default_streamline_seeds(case: Case, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
-    """Return case probe coordinates when present, otherwise a 3x3 mid-plane seed grid."""
-    if case.probes:
-        return np.array([probe.point for probe in case.probes], dtype=float).reshape(-1, 3)
-    xs = np.linspace(float(lo[0] + 0.2 * (hi[0] - lo[0])), float(hi[0] - 0.2 * (hi[0] - lo[0])), 3)
-    ys = np.linspace(float(lo[1] + 0.2 * (hi[1] - lo[1])), float(hi[1] - 0.2 * (hi[1] - lo[1])), 3)
-    gx, gy = np.meshgrid(xs, ys, indexing="ij")
-    gz = np.full_like(gx, float(0.5 * (lo[2] + hi[2])))
-    return np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
-
-
-def _unit_field_directions(
-    engine: Any, case: Case, points: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(unit_B, valid_mask)`` at ``points``, marking zero/non-finite fields invalid."""
-    field, mag = _sample_b_and_magnitude(engine, case, points)
-    valid = np.all(np.isfinite(field), axis=1) & np.isfinite(mag) & (mag > 0.0)
-    dirs = np.zeros_like(field)
-    dirs[valid] = field[valid] / mag[valid, None]
-    return dirs, valid
-
-
-def _build_streamline_dataset(
-    pv: Any,
-    engine: Any,
-    case: Case,
-    lo: np.ndarray,
-    hi: np.ndarray,
-    *,
-    steps: int,
-    seeds: Any | None,
-) -> tuple[Any, np.ndarray]:
-    """Integrate magnetic field lines with batched RK4 and return ``(PolyData, seeds)``."""
-    seed_arr = (
-        _default_streamline_seeds(case, lo, hi)
-        if seeds is None
-        else np.asarray(seeds, dtype=float).reshape(-1, 3)
-    )
-    if len(seed_arr) == 0:
-        return pv.PolyData(), seed_arr
-
-    extent = float(np.linalg.norm(hi - lo))
-    if extent <= 0.0:
-        extent = 1.0
-    step_size = extent / 100.0
-    n_steps = max(1, int(steps))
-
-    lines: list[list[np.ndarray]] = [[seed.copy()] for seed in seed_arr]
-    active_ids = np.arange(len(seed_arr), dtype=int)
-    pos = seed_arr.copy()
-
-    for _ in range(n_steps):
-        if len(active_ids) == 0:
-            break
-        k1, ok1 = _unit_field_directions(engine, case, pos)
-        if not np.any(ok1):
-            break
-        active_ids, pos, k1 = active_ids[ok1], pos[ok1], k1[ok1]
-
-        k2, ok2 = _unit_field_directions(engine, case, pos + 0.5 * step_size * k1)
-        if not np.any(ok2):
-            break
-        active_ids, pos, k1, k2 = active_ids[ok2], pos[ok2], k1[ok2], k2[ok2]
-
-        k3, ok3 = _unit_field_directions(engine, case, pos + 0.5 * step_size * k2)
-        if not np.any(ok3):
-            break
-        active_ids, pos, k1, k2, k3 = (
-            active_ids[ok3],
-            pos[ok3],
-            k1[ok3],
-            k2[ok3],
-            k3[ok3],
-        )
-
-        k4, ok4 = _unit_field_directions(engine, case, pos + step_size * k3)
-        if not np.any(ok4):
-            break
-        active_ids, pos, k1, k2, k3, k4 = (
-            active_ids[ok4],
-            pos[ok4],
-            k1[ok4],
-            k2[ok4],
-            k3[ok4],
-            k4[ok4],
-        )
-
-        p_next = pos + (step_size / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-        in_bounds = np.all(np.isfinite(p_next), axis=1) & np.all(
-            (p_next >= lo) & (p_next <= hi), axis=1
-        )
-        if not np.any(in_bounds):
-            break
-        active_ids = active_ids[in_bounds]
-        pos = p_next[in_bounds]
-        for idx, pt in zip(active_ids, pos, strict=True):
-            lines[int(idx)].append(pt.copy())
-
-    valid_lines = [np.vstack(pts) for pts in lines if len(pts) >= 2]
-    if not valid_lines:
-        return pv.PolyData(), seed_arr
-
-    all_points = np.vstack(valid_lines)
-    connectivity: list[int] = []
-    offset = 0
-    for line_pts in valid_lines:
-        count = len(line_pts)
-        connectivity.append(count)
-        connectivity.extend(range(offset, offset + count))
-        offset += count
-    poly = pv.PolyData(all_points, lines=np.asarray(connectivity, dtype=np.int64))
-    return poly, seed_arr
-
-
-def _build_iso_dataset(
-    pv: Any,
-    engine: Any,
-    case: Case,
-    lo: np.ndarray,
-    hi: np.ndarray,
-    *,
-    resolution: int,
-    iso_value: float | None,
-) -> tuple[Any, np.ndarray, np.ndarray, float | None, Any, str]:
-    """Sample ``|B|`` on a 3D ``ImageData`` grid and extract an iso-surface ``PolyData``."""
-    res = int(resolution)
-    if res < 2:
-        raise ValueError(f"volume_resolution must be >= 2, got {resolution}")
-
-    spacing = (hi - lo) / float(res - 1)
-    volume = pv.ImageData(
-        dimensions=(res, res, res),
-        spacing=(float(spacing[0]), float(spacing[1]), float(spacing[2])),
-        origin=(float(lo[0]), float(lo[1]), float(lo[2])),
-    )
-    volume_points = np.asarray(volume.points, dtype=float).copy()
-    _, volume_values = _sample_b_and_magnitude(engine, case, volume_points)
-    volume.point_data["B_magnitude"] = volume_values
-    title = f"|B| ({QUANTITY_UNITS['B']})"
-
-    finite_vals = volume_values[np.isfinite(volume_values)]
-    chosen: float | None
-    if iso_value is None:
-        if len(finite_vals):
-            p = float(np.percentile(finite_vals, ISO_AUTO_PERCENTILE))
-            vmin = float(np.min(finite_vals))
-            vmax = float(np.max(finite_vals))
-            if vmin < p < vmax:
-                chosen = p
-            elif vmin < vmax:
-                chosen = 0.5 * (vmin + vmax)
-            else:
-                chosen = None
-        else:
-            chosen = None
-    else:
-        chosen = float(iso_value)
-
-    if chosen is not None and len(finite_vals):
-        iso_mesh = volume.contour([chosen], scalars="B_magnitude")
-    else:
-        iso_mesh = pv.PolyData()
-    return volume, volume_points, volume_values, chosen, iso_mesh, title
 
 
 def _build_qt_classes() -> dict[str, Any]:
@@ -1524,57 +1181,21 @@ def _build_qt_classes() -> dict[str, Any]:
                 self.handle_pick_ray(ray[0], ray[1])
 
         def _populate_plotter(self, plotter: Any, *, include_overlays: bool = True) -> None:
-            for idx, (_, mesh) in enumerate(self.component_meshes):
-                color, opacity = self.component_style(idx)
-                plotter.add_mesh(mesh, color=color, opacity=opacity, show_edges=True)
-            if self.slice_mesh is not None and self.slice_mesh.n_points > 0:
-                plotter.add_mesh(
-                    self.slice_mesh,
-                    scalars="B_magnitude",
-                    cmap="viridis",
-                    opacity=0.85,
-                    scalar_bar_args={"title": self.slice_scalar_bar_title},
-                )
-            if self.streamline_mesh is not None and self.streamline_mesh.n_points > 0:
-                plotter.add_mesh(self.streamline_mesh, color="gold", line_width=2)
-            if (
-                self.iso_mesh is not None
-                and self.iso_mesh.n_points > 0
-                and self.iso_mesh.n_cells > 0
-            ):
-                if "B_magnitude" in self.iso_mesh.point_data:
-                    plotter.add_mesh(
-                        self.iso_mesh,
-                        scalars="B_magnitude",
-                        opacity=0.45,
-                        scalar_bar_args={"title": self.iso_scalar_bar_title},
-                    )
-                else:
-                    plotter.add_mesh(self.iso_mesh, color="tomato", opacity=0.45)
-            if not include_overlays:
-                plotter.add_axes()
-                plotter.reset_camera()
-                return
-            if self.probe_mesh is not None:
-                if "value" in self.probe_mesh.point_data:
-                    plotter.add_mesh(
-                        self.probe_mesh,
-                        scalars="value",
-                        render_points_as_spheres=True,
-                        point_size=14,
-                        scalar_bar_args={"title": self.scalar_bar_title},
-                    )
-                else:
-                    plotter.add_mesh(
-                        self.probe_mesh,
-                        color="crimson",
-                        render_points_as_spheres=True,
-                        point_size=12,
-                    )
-            if self.glyph_mesh is not None and self.glyph_mesh.n_points > 0:
-                plotter.add_mesh(self.glyph_mesh, color="darkorange")
-            plotter.add_axes()
-            plotter.reset_camera()
+            styles = [self.component_style(idx) for idx in range(len(self.component_meshes))]
+            populate_plotter(
+                plotter,
+                self.component_meshes,
+                component_styles=styles,
+                slice_mesh=self.slice_mesh,
+                slice_scalar_bar_title=self.slice_scalar_bar_title,
+                streamline_mesh=self.streamline_mesh,
+                iso_mesh=self.iso_mesh,
+                iso_scalar_bar_title=self.iso_scalar_bar_title,
+                probe_mesh=self.probe_mesh,
+                glyph_mesh=self.glyph_mesh,
+                scalar_bar_title=self.scalar_bar_title,
+                include_overlays=include_overlays,
+            )
 
         def _render_if_live(self) -> None:
             if not self.is_rendering_live or self.plotter is None:
@@ -2510,16 +2131,54 @@ def _build_qt_classes() -> dict[str, Any]:
             )
             return result
 
-        def export_report(self, out_path: str | Path) -> Path:
+        def export_report(self, out_path: str | Path, *, figures: bool = False) -> Path:
             """Render the deterministic Markdown report via :func:`render_report` and write it."""
             if self.case is None:
                 raise RuntimeError("No case loaded to export.")
             case_ref = self.case_file if self.case_file is not None else f"{self.case.name}.json"
-            markdown = render_report(self.case, self.engine, case_file=case_ref)
             target = Path(out_path)
+            if not figures:
+                markdown = render_report(self.case, self.engine, case_file=case_ref)
+                with target.open("w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(markdown)
+                self.statusBar().showMessage(f"Exported report to {target.name}")
+                return target
+
+            if target.stem.endswith("-report") and len(target.stem) > len("-report"):
+                stem = target.stem[: -len("-report")]
+            else:
+                stem = target.stem or self.case.name
+
+            if not _engine_supports_sampling(self.engine):
+                engine_id = self.engine.capabilities().engine_id
+                markdown = render_report(self.case, self.engine, case_file=case_ref)
+                with target.open("w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(markdown)
+                notice = f"Figures skipped: not available on this engine ({engine_id}: no point sampler)."
+                self.problems = (
+                    *self.problems,
+                    Problem("E_FIGURES_UNAVAILABLE", notice, "warning"),
+                )
+                self._refresh_problems()
+                self.statusBar().showMessage(f"Exported report to {target.name} ({notice})")
+                return target
+
+            raise_on_errors(
+                self.engine.capabilities().engine_id,
+                self.engine.validate(self.case),
+            )
+            figures_dir = target.parent / f"{stem}-figures"
+            rendered_paths = render_figures(self.case, self.engine, figures_dir, stem=stem)
+            fig_entries = figure_links(rendered_paths, relative_to=target.resolve().parent)
+            markdown = render_report(
+                self.case, self.engine, case_file=case_ref, figures=fig_entries
+            )
             with target.open("w", encoding="utf-8", newline="\n") as handle:
                 handle.write(markdown)
-            self.statusBar().showMessage(f"Exported report to {target.name}")
+            self.statusBar().showMessage(
+                f"Exported report to {target.name} with {len(fig_entries)} figure(s) in "
+                f"{figures_dir.name}/"
+            )
             return target
 
         def shown_probe_values(self) -> tuple[float, ...]:
@@ -3033,12 +2692,13 @@ def _build_qt_classes() -> dict[str, Any]:
             if not chosen:
                 return
             try:
-                self.export_report(chosen)
-            except (EngineError, OSError) as exc:
+                self.export_report(chosen, figures=True)
+            except (EngineError, FigureError, OSError, ValueError) as exc:
                 if isinstance(exc, EngineError):
                     self.problems = exc.problems
                 else:
-                    self.problems = (Problem("E_REPORT_EXPORT", str(exc), "error"),)
+                    one_line = " ".join(str(exc).splitlines())
+                    self.problems = (Problem("E_REPORT_EXPORT", one_line, "error"),)
                 self._refresh_problems()
                 self.statusBar().showMessage(f"Export failed: {exc}")
 

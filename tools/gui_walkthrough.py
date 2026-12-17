@@ -20,6 +20,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from magwave.figures import png_is_flat as _png_is_flat
+from magwave.figures import png_unique_colours as _png_unique_colours
+
 # Must be set before PySide6 or magwave.gui is imported anywhere in this process.
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
@@ -39,25 +42,6 @@ def _capture_widget(widget: Any, path: Path) -> Path:
     size = resolved.stat().st_size
     print(f"shot: {resolved} ({size} bytes)")
     return resolved
-
-
-def _png_unique_colours(path: Path) -> int:
-    """Return the number of distinct pixel colours in a PNG file."""
-    import numpy as np
-    import pyvista as pv
-
-    image = pv.read(str(path))
-    pixels = np.asarray(image.point_data["PNGImage"])
-    if pixels.size == 0:
-        return 0
-    if pixels.ndim == 1:
-        return int(np.unique(pixels).size)
-    return int(np.unique(pixels.reshape(-1, pixels.shape[-1]), axis=0).shape[0])
-
-
-def _png_is_flat(path: Path) -> bool:
-    """Return ``True`` when a PNG image has at most one unique pixel colour."""
-    return _png_unique_colours(path) <= 1
 
 
 def _render_offscreen_shot(viewport: Any, path: Path) -> bool:

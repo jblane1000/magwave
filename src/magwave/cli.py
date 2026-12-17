@@ -26,10 +26,11 @@ Implemented:
 * ``magwave solve CASE.json [--engine magpylib|fem2d|elmer] [--element-size METRES] ...`` —
   samples B on a grid/points with Tier 0 (FR-050), or evaluates the case probes with Tier 1
   ``fem2d`` or Tier 2 ``elmer``. Exit 2 on a malformed case or one the engine cannot model.
-* ``magwave report CASE.json [--engine magpylib|fem2d|elmer] [--element-size METRES] [--out PATH|-]`` —
+* ``magwave report CASE.json [--engine magpylib|fem2d|elmer] [--element-size METRES] [--out PATH|-] [--figures DIR]`` —
   evaluates a case and writes a deterministic Markdown report with provenance, probe table,
-  corpus comparison, and a final JSON block (FR-053). Exit 1 if the case fails to load or
-  the engine refuses it.
+  corpus comparison, optional sidecar PNG figures, and a final JSON block (FR-053). Exit 1 if
+  the case fails to load or the engine refuses it; exit 2 if ``--figures`` is requested on an
+  engine without a point sampler.
 * ``magwave converge CASE.json [--engine fem2d] [--sizes H1,H2,...] [--element-size METRES]`` —
   runs a mesh-refinement ladder on ``fem2d`` and reports observed order and Richardson error.
 * ``magwave gui [CASE.json]`` — opens the optional PySide6 + PyVista desktop UI with an
@@ -161,6 +162,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         default=None,
         help="report/export: write output to PATH or '-' for stdout (default '-')",
+    )
+    parser.add_argument(
+        "--figures",
+        metavar="DIR",
+        default=None,
+        help="report: render offscreen field figure PNGs into DIR and link them in the report",
     )
     parser.add_argument(
         "--format",
@@ -824,8 +831,10 @@ def _run_report(
     element_size: float | None = None,
     max_iterations: int | None = None,
     allow_cad_defects: bool = False,
+    figures_dir: str | None = None,
 ) -> int:
     from .cases import CaseError
+    from .engines.base import EngineError, raise_on_errors
     from .report import render_report
 
     case = _load_case_for_cli(case_path, "report")
@@ -848,8 +857,60 @@ def _run_report(
         max_iterations=max_iterations,
         material_model=material_model,
     )
+
+    fig_entries: list[tuple[str, str]] | None = None
+    if figures_dir is not None:
+        from .figures import FigureError, engine_supports_sampling, figure_links, render_figures
+
+        if not engine_supports_sampling(engine):
+            engine_id = engine.capabilities().engine_id
+            print(
+                f"magwave report: figures are not available on this engine "
+                f"({engine_id}: no point sampler)",
+                file=sys.stderr,
+            )
+            return 2
+
+        if not figures_dir.strip():
+            print("magwave report: --figures directory path is empty", file=sys.stderr)
+            return 1
+        fig_dir_path = Path(figures_dir)
+        if fig_dir_path.exists() and not fig_dir_path.is_dir():
+            print(
+                f"magwave report: {figures_dir}: path is not a directory",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            fig_dir_path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"magwave report: {figures_dir}: {_one_line(exc)}", file=sys.stderr)
+            return 1
+        if not os.access(fig_dir_path, os.W_OK | os.X_OK):
+            print(
+                f"magwave report: {figures_dir}: directory is not writable",
+                file=sys.stderr,
+            )
+            return 1
+        if out_path is not None and out_path != "-":
+            _validate_json_output_path(out_path)
+
+        try:
+            raise_on_errors(engine.capabilities().engine_id, engine.validate(engine_case))
+            rendered_paths = render_figures(
+                engine_case, engine, fig_dir_path, stem=engine_case.name
+            )
+        except (FigureError, OSError, ValueError, EngineError) as exc:
+            print(f"magwave report: {_one_line(exc)}", file=sys.stderr)
+            return 1
+
+        report_dir = (
+            Path.cwd() if (out_path is None or out_path == "-") else Path(out_path).resolve().parent
+        )
+        fig_entries = figure_links(rendered_paths, relative_to=report_dir)
+
     try:
-        markdown = render_report(engine_case, engine, case_file=case_path)
+        markdown = render_report(engine_case, engine, case_file=case_path, figures=fig_entries)
     except CaseError as exc:
         print(f"magwave report: {_one_line(exc)}", file=sys.stderr)
         return 1
@@ -1453,6 +1514,7 @@ def _dispatch(
             element_size=element_size,
             max_iterations=args.max_iterations,
             allow_cad_defects=args.allow_cad_defects,
+            figures_dir=args.figures,
         )
     if args.command == "converge":
         if args.engine in ("magpylib", "elmer"):
@@ -1534,10 +1596,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--dry-run requires a command")
         if args.allow_cad_defects:
             parser.error("--allow-cad-defects requires a command")
+        if args.figures is not None:
+            parser.error("--figures requires a command")
         print(f"magwave {__version__} — M1 skeleton. See docs/PRD.md.")
         return 0
     if args.out is not None and args.command not in ("report", "export"):
         parser.error(f"{args.command}: --out applies to report and export only")
+    if args.figures is not None and args.command != "report":
+        parser.error(f"{args.command}: --figures applies to report only")
     if (
         args.command
         not in ("validate", "run", "export", "solve", "report", "converge", "gui", "import")
