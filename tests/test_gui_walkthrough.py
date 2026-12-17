@@ -61,6 +61,15 @@ def test_gui_walkthrough_solve_dipole(tmp_path: Path) -> None:
         MagpylibEngine().solve(Case.from_json(EXAMPLE.read_text(encoding="utf-8"))).values()[0]
     )
 
+    assert "select: component_index=0 table_row=0" in completed.stdout
+    edit_lines = [line for line in completed.stdout.splitlines() if line.startswith("edit:")]
+    assert len(edit_lines) == 1, completed.stdout
+    assert "moment=(0.0, 0.0, 2.0)" in edit_lines[0]
+    assert "expected=3.2e-06" in edit_lines[0]
+    restore_lines = [line for line in completed.stdout.splitlines() if line.startswith("restore:")]
+    assert len(restore_lines) == 1, completed.stdout
+    assert "bit_identical=True" in restore_lines[0]
+
     assert "PASS" in completed.stdout
     pass_lines = [line for line in completed.stdout.splitlines() if line.startswith("PASS:")]
     assert len(pass_lines) == 1, completed.stdout
@@ -74,6 +83,8 @@ def test_gui_walkthrough_solve_dipole(tmp_path: Path) -> None:
         "04-slice.png",
         "05-streamlines.png",
         "06-iso.png",
+        "07-selected.png",
+        "08-edit-rerun.png",
     ):
         shot_path = (tmp_path / name).resolve()
         assert shot_path.is_file(), f"missing screenshot {shot_path}"
