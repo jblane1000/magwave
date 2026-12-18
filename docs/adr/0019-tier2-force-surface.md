@@ -215,6 +215,107 @@ python tools/team20_force_round3.py gaps --tag both3 --coil-leg-layers 3 --coil-
 python tools/team20_force_round3.py analyse --kind all --quadrature-out build/team20-round3/quadrature.json --axial-out build/team20-round3/axial.json --gaps-out build/team20-round3/gaps.json --samples 97,49
 ```
 
+## Round 4: the saturated operating point and an independent force estimator
+
+Measured 2026-12-17 on the pinned image (`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`),
+with the surface rule unchanged (`pole_force_box` defaults: 2 mm side and top standoff, 0.8 mm
+bottom standoff, `z_min = 0.0258 m`). Records are in `build/team20-round4/` (gitignored) and were
+produced by `tools/team20_force_round4.py`; total recorded solve time is 1236.06 s. All three
+solves converged on Elmer 9.0 (7, 11 and 17 Newton iterations; final relative residuals 4.783e-06,
+9.403e-06 and 8.544e-06) with the round-3 tolerance 1e-5 and iteration cap 40.
+-- prose-only: measured round-4 study records, not asserted in CI
+
+### Independent second estimator: Elmer nodal force (volume virtual work)
+
+Shipped mesh, 68 850 hexes and 74 060 nodes, cell size range 0.100 to 145.000 mm, 3000 AT. The
+second estimator is Elmer `MagnetoDynamicsCalcFields` nodal force (`Calculate Nodal Forces =
+Logical True`, plus `Component 1` with `Name = "pole"`, `Master Bodies(1) = 2` and `Calculate
+Magnetic Force = Logical True`). It integrates the element virtual-work nodal force density over
+the pole volume and reduces it to the nodes of the pole body; it is a volume formulation rather
+than a Maxwell-stress surface integral and it has no quadrature setting. It ran inside the same
+single solve as the Maxwell-stress sweep (7 Newton iterations, final relative residual 4.783e-06,
+`pole_mean_Bz = -1.744406 T`, 0.3196 % from -1.75 T, wall 163.99 s). The same-solve Maxwell-stress
+sweep reproduces all six round-3 shipped-mesh values to six decimal places; the (33, 17) value is
+-81.972014 N, identical to the round-3 record.
+
+| estimator | quadrature | `Fz` (N) | magnitude (N) | difference vs Maxwell at (33, 17) (N) | difference | wall (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Maxwell stress | (33, 17) | -81.972014 | 81.972014 | reference | reference | 163.99 |
+| Elmer nodal force | none (volume integral) | -90.781160 | 90.781160 | -8.809146 | 10.75 % | same solve |
+
+The Elmer nodal-force field read back from the VTU and summed over the pole nodes is -90.781159 N,
+1.5e-06 N from the reduced value Elmer prints to `solve.log`, so the estimator is deterministic and
+the difference is not sampling noise. Against the round-3 `(9, 5)` Maxwell value (-77.221452 N on
+the same solve) the nodal difference is -13.559708 N, 17.56 %.
+
+- **The nodal-force estimator disagrees with the Maxwell-stress surface by 8.809146 N (10.75 %),
+  and that disagreement is systematic rather than quadrature noise.** The comparison Maxwell
+  surface encloses the pole plus a 2 mm slice of the top plate; that in-steel `z_max` face carries
+  +0.442245 N (0.54 % of 81.972014 N), leaving 8.366901 N (10.21 %) attributable to the nodal
+  formulation, its element-local secant reluctivity on the nonlinear B-H curve and its node
+  lumping at the shared steel and air interfaces. The disagreement is 2.15 times the 5 % gate
+  tolerance and the same order as the 7.344901 N (8.96 %) six-setting Maxwell quadrature span on
+  this mesh, so the nodal estimator cannot adjudicate the gate on its own. Its cost is one solve,
+  identical to the Maxwell measurement.
+  -- prose-only: measured on the pinned image in a single study solve; not asserted in CI
+- **The force gate stays open, and the strict `xfail` stays with it.** Neither closing condition
+  is met: there is no observed order with a Richardson estimate that lands within 5 % of 54.4 N,
+  and neither estimator is quadrature- and mesh-converged. The 5 % assertion is untouched.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+
+### The saturated operating point at 5000 AT
+
+Two meshes at 5000 AT (coil current density scaled by 5000/3000): the shipped mesh (68 850 hexes,
+74 060 nodes) and the round-3 resolved-clearance mesh (99 640 hexes, 106 272 nodes, 1.75 mm pole
+x/y size and `layer_overrides = [(2, 0.025, 0.0266, 3)]`); both have cell size range 0.100 to
+145.000 mm. Saturation criterion, evaluated at the pole mean operating point from the shipped
+`steel-team20` B-H table: `|pole_mean_Bz| >= 0.85 * Ms = 1.836 T` and incremental relative
+permeability `mu_r,inc = (1/MU0) dB/dH <= 5 %` of the low-field `mu_r = 294.7` (<= 14.735). Both
+meshes meet it at 5000 AT.
+
+| tag | hexes | nodes | iterations | residual | wall (s) | `pole_mean_Bz` (T) | Bz quad rel delta | `mu_r,inc` | `|Bz| / Ms` | `Fz` at (33, 17) (N) | quad rel delta |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| sat5000_shipped | 68 850 | 74 060 | 11 | 9.403e-06 | 270.33 | -1.875677 | 0.0096 % | 11.399 | 86.84 % | -106.841549 | 2.7771 % |
+| sat5000_resolved | 99 640 | 106 272 | 17 | 8.544e-06 | 801.74 | -1.995152 | 0.9309 % | 6.822 | 92.37 % | -103.530438 | 9.4441 % |
+
+Same-solve quadrature sweep `Fz` (N), with the `quadrature_rel_delta` of each setting in
+parentheses:
+
+| tag | (9,5) | (13,7) | (17,9) | (21,11) | (25,13) | (33,17) | (49,25) | (65,33) | (97,49) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| sat5000_shipped | -102.719376 (2.2854 %) | -99.064136 (7.1654 %) | -100.424322 (6.0063 %) | -103.851232 (1.2761 %) | -106.710321 (2.1885 %) | -106.841549 (2.7771 %) | -104.424999 (4.8068 %) | -109.893383 (6.9386 %) | -109.697938 (3.2703 %) |
+| sat5000_resolved | -87.758190 (5.3251 %) | -87.252173 (1.1065 %) | -83.321271 (19.5200 %) | -82.575919 (24.2873 %) | -86.297334 (21.2369 %) | -103.530438 (9.4441 %) | -109.565642 (12.1930 %) | -94.596666 (2.6795 %) | -97.658212 (1.2724 %) |
+
+- **`pole_mean_Bz` is quadrature-stable within each mesh and does not stabilise across the two
+  meshes.** Its declared-grid versus refined delta is 0.0096 % on the shipped mesh and 0.9309 % on
+  the resolved-clearance mesh, while the mesh change moves it by 0.119475 T, 6.17 % on a mean of
+  1.935 T. The saturated field is not a converged quantity on these meshes either.
+  -- prose-only: measured round-4 saturated runs; not asserted in CI
+- **The Maxwell-stress force does not stabilise at the saturated point.** At (33, 17) the two
+  meshes differ by 3.311111 N (3.15 % on the mean), which is smaller than the 9.4441 % self-delta
+  of that setting on the resolved mesh, smaller than the 9.8543 % sweep span on the shipped mesh
+  and smaller than the 24.6334 % sweep span on the resolved mesh (-82.575919 to -109.565642 N); at
+  (97, 49) the meshes differ by 12.039726 N (11.61 %). The saturation makes the force larger
+  (-106.841549 N at 5000 AT against -81.972014 N at 3000 AT on the shipped mesh, a factor of 1.303
+  for 1.667 times the excitation) but does not remove the quadrature oscillation or the mesh
+  disagreement.
+  -- prose-only: measured round-4 saturated runs; not asserted in CI
+- **Round 4 reaches neither closing condition and adds no new gate.** The next step is not another
+  single-point excitation: the surface field must be shown convergent in both quadrature and mesh
+  at one operating point, or the force has to come from a formulation whose own discretisation
+  error is quantified, before a second comparison against 54.4 N is meaningful.
+  -- prose-only: proposed next step, not a constraint the tree can enforce
+
+Round-4 commands (each run from the repository root; records append to the JSON lists):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round4.py nodal --tag shipped_nodal_3000at --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17" --out build/team20-round4/nodal.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round4.py saturated --tag sat5000_shipped --at 5000 --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17;49,25;65,33;97,49" --out build/team20-round4/saturated.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round4.py saturated --tag sat5000_resolved --at 5000 --resolved --samples 33,17 --sweep "9,5;13,7;17,9;21,11;25,13;33,17;49,25;65,33;97,49" --out build/team20-round4/saturated.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round4.py analyse --kind nodal --out build/team20-round4/nodal.json --samples 33,17
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round4.py analyse --kind saturated --out build/team20-round4/saturated.json --samples 33,17
+```
+
 ## Consequences
 
 - The surface now sits in a resolved air layer on all six faces in every ladder rung, and the force
