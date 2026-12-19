@@ -73,6 +73,7 @@ def _make_family_record(
     nodes: int = 74060,
     pole_axial_cells: int = 25,
     iterations: int = 7,
+    max_iterations: int = 40,
     final_relative_residual: float = 4.783e-6,
     wall_time_s: float = 120.5,
     pole_mean_bz_refined: float | None = -1.7445,
@@ -102,6 +103,7 @@ def _make_family_record(
         "pole_axial_mean_m": 0.003864,
         "wall_time_s": wall_time_s,
         "iterations": iterations,
+        "max_iterations": max_iterations,
         "final_relative_residual": final_relative_residual,
         "converged": True,
         "pole_mean_bz": pole_mean_bz,
@@ -474,3 +476,108 @@ def test_cli_help_validation_and_analyse(tmp_path: Path, monkeypatch: pytest.Mon
     )
     assert proc_bad_json.returncode == 1
     assert "ERROR:" in proc_bad_json.stderr
+
+
+def test_max_iterations_cli_default_and_help() -> None:
+    """level --help mentions --max-iterations and defaults to int 40."""
+    tool = str(TOOLS_DIR / "team20_polefield_round6.py")
+    proc = subprocess.run(
+        [sys.executable, tool, "level", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "--max-iterations" in proc.stdout
+
+    ns_default = round6.build_parser().parse_args(
+        ["level", "--tag", "x", "--scale", "1.0", "--out", "y"]
+    )
+    assert type(ns_default.max_iterations) is int
+    assert ns_default.max_iterations == 40
+
+    ns_custom = round6.build_parser().parse_args(
+        ["level", "--tag", "x", "--scale", "1.0", "--out", "y", "--max-iterations", "80"]
+    )
+    assert type(ns_custom.max_iterations) is int
+    assert ns_custom.max_iterations == 80
+
+
+def test_max_iterations_validation_no_docker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Invalid --max-iterations exits 1 with ERROR: on stderr without touching Docker."""
+    tool = str(TOOLS_DIR / "team20_polefield_round6.py")
+    for bad_budget in ("0", "-3"):
+        proc_bad = subprocess.run(
+            [
+                sys.executable,
+                tool,
+                "level",
+                "--tag",
+                "bad",
+                "--scale",
+                "1.0",
+                "--out",
+                str(tmp_path / "unused.json"),
+                "--max-iterations",
+                bad_budget,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_bad.returncode == 1
+        assert "ERROR:" in proc_bad.stderr
+
+    def _forbid_docker(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("ensure_docker_image must not be called for invalid max_iterations")
+
+    monkeypatch.setattr(round6, "ensure_docker_image", _forbid_docker)
+
+    out_path = tmp_path / "o.json"
+    for bad_budget in ("0", "-3"):
+        assert (
+            round6.main(
+                [
+                    "level",
+                    "--tag",
+                    "z",
+                    "--scale",
+                    "1.0",
+                    "--out",
+                    str(out_path),
+                    "--max-iterations",
+                    bad_budget,
+                ]
+            )
+            == 1
+        )
+        assert "ERROR:" in capsys.readouterr().err
+
+    for bad_bool in (True, False):
+        assert round6.run_level(tag="z", scale=1.0, out_path=out_path, max_iterations=bad_bool) == 1
+        assert "ERROR:" in capsys.readouterr().err
+
+
+def test_format_record_block_includes_max_iterations() -> None:
+    """format_record_block prints max_iterations (or n/a if absent) with no forbidden tokens."""
+    rec_default = _make_family_record(tag="lv0", level=0, scale=1.0, pole_mean_bz=-1.744)
+    block_default = round6.format_record_block(rec_default)
+    assert "max_iterations          : 40" in block_default
+    _assert_no_forbidden_tokens(block_default)
+
+    rec_custom = _make_family_record(
+        tag="lv3", level=3, scale=0.512, pole_mean_bz=-1.751, max_iterations=80
+    )
+    block_custom = round6.format_record_block(rec_custom)
+    assert "max_iterations          : 80" in block_custom
+    _assert_no_forbidden_tokens(block_custom)
+
+    rec_missing = dict(rec_default)
+    del rec_missing["max_iterations"]
+    block_missing = round6.format_record_block(rec_missing)
+    assert "max_iterations          : n/a" in block_missing
+    _assert_no_forbidden_tokens(block_missing)

@@ -279,6 +279,7 @@ def format_record_block(record: Mapping[str, Any]) -> str:
         f"  convergence             : converged={conv_val} iterations={iters_str} "
         f"final_relative_residual={res_str}"
     )
+    lines.append(f"  max_iterations          : {_fmt_opt_int(record.get('max_iterations'))}")
 
     bz_raw = record.get("pole_mean_bz")
     bz_ref_raw = record.get("pole_mean_bz_refined")
@@ -503,9 +504,16 @@ def run_level(
     out_path: Path,
     image: str = DEFAULT_IMAGE,
     allow_pull: bool = False,
+    max_iterations: int = 40,
 ) -> int:
     """Run one 3000 AT solve on the pole-field mesh family at the given ``scale``."""
     try:
+        if (
+            isinstance(max_iterations, bool)
+            or not isinstance(max_iterations, int)
+            or max_iterations < 1
+        ):
+            raise ValueError(f"max_iterations must be an integer >= 1, got {max_iterations!r}")
         base_case = Case.from_json(round3.TEAM20_CASE_PATH.read_text(encoding="utf-8"))
         case = scale_pole_element_size(base_case, scale)
         scale_f = float(scale)
@@ -538,7 +546,7 @@ def run_level(
         solve_timeout_s=7200,
         assembly_linear_tolerance=1e-3,
         assembly_linear_max_iterations=4000,
-        max_iterations=40,
+        max_iterations=max_iterations,
         nonlinear_tolerance=1e-5,
     )
 
@@ -605,7 +613,7 @@ def run_level(
         nl_converged, nl_iters, nl_final_res, _nl_history = nonlinear_convergence_from_log(
             log_text,
             tol=1e-5,
-            max_iterations=40,
+            max_iterations=max_iterations,
         )
         if not nl_converged:
             print(
@@ -669,6 +677,7 @@ def run_level(
         "pole_axial_mean_m": mesh_stats["pole_axial_mean_m"],
         "wall_time_s": float(wall_time_s),
         "iterations": int(nl_iters),
+        "max_iterations": int(max_iterations),
         "final_relative_residual": float(nl_final_res),
         "converged": bool(nl_converged),
         "pole_mean_bz": pole_mean_bz,
@@ -720,6 +729,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="positive scale factor applied to pole region x and y element sizes",
     )
     p_level.add_argument("--out", required=True, type=Path, help="path to JSON record list")
+    p_level.add_argument(
+        "--max-iterations",
+        type=int,
+        default=40,
+        metavar="INT",
+        help="maximum nonlinear solver iterations (default: 40)",
+    )
     p_level.add_argument("--image", default=DEFAULT_IMAGE, help=f"Docker image ({DEFAULT_IMAGE})")
     p_level.add_argument("--allow-pull", action="store_true", help="allow pulling Docker image")
 
@@ -750,6 +766,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path=args.out,
             image=args.image,
             allow_pull=args.allow_pull,
+            max_iterations=args.max_iterations,
         )
     if args.command == "analyse":
         return run_analyse(kind=args.kind, out_path=args.out)
