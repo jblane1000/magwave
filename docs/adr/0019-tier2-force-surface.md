@@ -602,6 +602,132 @@ env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round6.py analyse --ki
 L3 and L4 ran concurrently to separate record files; the L3 record was appended to
 `build/team20-round6/polefield.json` before the analysis. L4 wrote no record (exit 1, non-converged).
 
+## Round 7: sampling-converged exact pole-field reduction confirms non-convergence
+
+Measured 2026-12-19 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5,
+reusing the round-6 mesh family (pole x/y element size scaled from shipped 3.0 / 2.5 mm by 0.8 per
+level, fixed shipped clearance policy, no `layer_overrides`), with
+`src/magwave/engines/elmer/force.py`, the geometry, `examples/team20-field-3000at.json`, the 4.5 %
+field-gate tolerance and the 5 % force bound unchanged. Records are in `build/team20-round7/`
+(gitignored) and were produced by `tools/team20_polefield_round7.py`; four recorded solves, total
+recorded solve time 3669.50 s. Cell size range is 0.100 to 145.000 mm and `pole_axial_cells` is
+25 at every level; L0 to L2 converged under the 40-iteration cap and L3 under a 120-iteration cap.
+-- prose-only: measured round-7 study records, not asserted in CI
+
+### Exact plane reduction and measured family table
+
+To remove point-sampling error from the averaging step, the round-7 helper slices the trilinear
+nodal `Bz` field on the tensor grid linearly at the plane `z = 0.075 m` (same bracketing as
+`_trilinear_sample`), then integrates the resulting piecewise-bilinear field exactly cell-wise over
+the `pole_mean_Bz` rectangle `x in [-0.0125, 0.0125] m`, `y in [-0.005, 0.005] m`, clipping
+boundary cells. The reduction is independently verified on each fixed solve by tensor-product
+Gauss-Legendre quadrature orders 1 to 4 per cell; all four orders agree to six decimal places and
+the measured maximum relative deviation from the exact value is `0.000e+00` to `3.819e-16` against
+`QUADRATURE_REL_BOUND = 1e-9` (the helper raises above the bound). The shipped average definition,
+its consumers, `examples/team20-field-3000at.json` and the field gate value and tolerance are
+unchanged; this exact reduction is a round-7 study tool only.
+
+| level | scale | pole x/y (mm) | hexes | nodes | iters | residual | wall (s) | exact `pole_exact_bz` (T) | quad max rel delta | old 9x5 `pole_mean_Bz` (T) | old 17x9 refined (T) | grid delta | exact vs 9x5 | exact vs 17x9 | nodal `Fz` (N) | `U` (J) | `W'` (J) |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0 | 1 | 3 / 2.5 | 68850 | 74060 | 7 | 4.783e-06 | 177.98 | -1.744407 | 3.819e-16 | -1.744406 | -1.744575 | 0.0097 % | 0.0000 % | 0.0096 % | -90.781160 | 4.881562 | 6.250035 |
+| L1 | 0.8 | 2.4 / 2 | 78255 | 83904 | 13 | 4.943e-08 | 525.57 | -1.632032 | 0.000e+00 | -1.633254 | -1.644018 | 0.6547 % | 0.0749 % | 0.7344 % | -79.495670 | 1.218507 | 1.492143 |
+| L2 | 0.64 | 1.92 / 1.6 | 95940 | 102396 | 11 | 9.567e-06 | 557.67 | -1.789910 | 2.481e-16 | -1.830270 | -1.794802 | 1.9761 % | 2.2548 % | 0.2733 % | -92.149870 | 6.912018 | 9.693485 |
+| L3 | 0.512 | 1.536 / 1.28 | 112860 | 120060 | 45 | 1.444e-06 | 2408.29 | -1.835008 | 2.420e-16 | -1.965971 | -1.835725 | 7.0951 % | 7.1369 % | 0.0391 % | -91.308840 | 4.973303 | 6.335710 |
+
+The old 9x5, 17x9, grid delta, nodal force and `U`/`W'` values exactly reproduce round 6
+(including L3 declared -1.965971 T, refined -1.835725 T, grid delta 7.0951 % = 0.130963 T, nodal
+force -91.308840 N, `U` 4.973303 J and `W'` 6.335710 J).
+
+### Removing the sampling confound leaves the sequence non-monotone
+
+Coarse to fine on `pole_exact_bz` (spacing ratio 1.25), the successive differences (fine minus
+coarse) are +0.112374 T (L0 to L1), -0.157877 T (L1 to L2) and -0.045098 T (L2 to L3). The signs
+are +, -, -, so the sequence is non-monotone; there is no observed order and no Richardson
+estimate, and the field spread is 0.202976 T (11.0613 % of `|v_finest|`). For comparison, the old
+9x5 sequence differences are +0.111152, -0.197015 and -0.135701 T (spread 0.332717 T, 16.9238 %),
+and the old 17x9 sequence differences are +0.100557, -0.150784 and -0.040923 T (spread 0.191707 T,
+10.4431 %).
+
+The signed error vs -1.75 T, `(value + 1.75) / 1.75`, reads +0.3196 % (L0), +6.7410 % (L1),
+-2.2806 % (L2) and -4.8576 % (L3) on `pole_exact_bz`, compared with +0.3196 %, +6.6712 %,
+-4.5868 % and -12.3412 % on the round-6 declared 9x5 values. At L3, the exact reduction differs
+from the old 9x5 sample by 0.130963 T (7.1369 %) and from the refined 17x9 sample by 0.000717 T
+(0.0391 %): the 9x5 sampling rule was the quadrature error, and the exact value sits next to the
+refined grid. The nodal force spans -90.781160, -79.495670, -92.149870 and -91.308840 N (spread
+12.654200 N, 14.31 % of the mean magnitude 88.433885 N), unchanged from round 6 and 46.13 % to
+69.39 % above the 54.4 N reference.
+
+- **The measured round-7 family remains non-monotone and unconverged.** Across L0 to L3,
+  `pole_exact_bz` reads -1.744407, -1.632032, -1.789910 and -1.835008 T with successive differences
+  +0.112374, -0.157877 and -0.045098 T (signs +, -, -), no observed order, no Richardson estimate
+  and a spread of 0.202976 T (11.0613 % of `|v_finest|`).
+  -- prose-only: measured on the pinned image in the round-7 study; family records and verdict are not asserted in CI
+- **Removing the sampling confound does not revise the round-6 non-convergence verdict, only its
+  explanation.** At L3 the exact reduction differs from the old 9x5 sample by 0.130963 T (7.1369 %)
+  and from the refined 17x9 sample by 0.000717 T (0.0391 %). The round-6 7.10 % delta at L3 is
+  confirmed as point-sampling error, while the non-monotonicity persists as a property of the mesh
+  family rather than the averaging rule.
+  -- prose-only: measured round-7 comparison; the updated explanation is reported prose, not asserted in CI
+- **The field gate is unchanged and no number is re-baselined.** On `pole_exact_bz` the signed
+  errors vs -1.75 T are +0.3196 %, +6.7410 %, -2.2806 % and -4.8576 %; the spread exceeds the
+  4.5 % tolerance, so the shipped mesh's 0.32 % agreement remains a shipped-mesh property rather
+  than a converged value. The 4.5 % tolerance and -1.75 T reference are unchanged and the
+  shipped-mesh check still passes at +0.3196 %.
+  -- prose-only: measured mesh sensitivity of the field gate, reported and not re-baselined in CI
+- **The force and `U`/`W'` values reproduce round 6 on the same solves and leave the force gate
+  unchanged.** Nodal force spans -90.781160, -79.495670, -92.149870 and -91.308840 N (spread
+  12.654200 N, 14.31 % of mean magnitude 88.433885 N, 46.13 % to 69.39 % above 54.4 N), with `U`
+  and `W'` matching round 6 at every level.
+  -- prose-only: measured round-7 force and energy totals reproduce round 6 on the same solves and are not asserted in CI
+
+### Verdict
+
+- **Exact plane reduction replaces point sampling in the round-7 study tool only.** The helper
+  slices the trilinear nodal `Bz` field linearly at `z = 0.075 m` and integrates the resulting
+  piecewise-bilinear field exactly cell-wise over the `pole_mean_Bz` rectangle, clipping boundary
+  cells; the shipped average definition and its consumers stay unchanged.
+  -- enforced-by: tests/test_team20_polefield_round7.py::test_exact_surface_mean_quadratic_and_slicing_and_orientation
+- **Independent quadrature orders 1 to 4 verify the exact reduction within a 1e-9 relative
+  bound.** Every fixed solve is cross-checked against tensor-product Gauss-Legendre quadrature
+  orders 1 to 4 per cell against `QUADRATURE_REL_BOUND = 1e-9` (the helper raises above the bound),
+  with measured max relative deviation 0.000e+00 to 3.819e-16 across L0 to L3.
+  -- enforced-by: tests/test_team20_polefield_round7.py::test_exact_surface_mean_randomized_and_validation
+- **The study reuses the round-6 family and deck decoration with an unchanged parameter.** Pole x/y
+  element sizes are scaled from the shipped 3.0 / 2.5 mm at the fixed shipped clearance policy with
+  no `layer_overrides`.
+  -- enforced-by: tests/test_team20_polefield_round7.py::test_round6_reexports_smoke
+- **Exact, declared 9x5 and refined 17x9 field values plus nodal force and `U`/`W'` are recorded
+  from one solve.** Each level derives all three pole-field averages alongside the volume force and
+  energy totals from a single solve record.
+  -- enforced-by: tests/test_team20_polefield_round7.py::test_compute_pole_field_metrics_real_case
+- **The analyser reports no observed order and no Richardson estimate for the non-monotone exact
+  sequence.** Alternating or non-contracting sequences report successive differences and spread
+  without a Richardson extrapolation.
+  -- enforced-by: tests/test_team20_polefield_round7.py::test_analyse_family_branches_and_hygiene
+- **The force gate stays open and the strict `xfail` stays with it.** The 5 % assertion is
+  untouched, no number is re-baselined and the round-7 force and energy totals are the round-6
+  values on the same solves.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **The next step targets the mesh family rather than another averaging rule.** Because L1 remains
+  the outlier at +6.7410 % and the exact sequence is still non-monotone, further work needs a mesh
+  family or parameter where the field settles (for example axial resolution or the clearance-policy
+  interaction), not another averaging rule.
+  -- prose-only: proposed next step, not a constraint the tree can enforce
+
+Round-7 commands (each run from the repository root; records append to the JSON list):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round7.py level --tag L0 --scale 1.0 --out build/team20-round7/polefield.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round7.py level --tag L1 --scale 0.8 --out build/team20-round7/polefield_L1.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round7.py level --tag L2 --scale 0.64 --out build/team20-round7/polefield_L2.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round7.py level --tag L3 --scale 0.512 --max-iterations 120 --out build/team20-round7/polefield_L3.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round7.py analyse --kind polefield7 --out build/team20-round7/polefield_all.json
+```
+
+L1 and L2 ran concurrently to separate record files; the four records were combined into
+`build/team20-round7/polefield_all.json` before the analysis.
+
 ## Consequences
 
 - The surface now sits in a resolved air layer on all six faces in every ladder rung, and the force
