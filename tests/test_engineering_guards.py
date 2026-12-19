@@ -459,11 +459,18 @@ def test_mapper_counts_on_this_tree():
     # verdict, the sampling-grid delta, the field-gate reading, the resolved-clearance
     # comparison, the non-converged L4 level and the next step), so the pin moves
     # 154/111/43 -> 164/115/49 in the same commit.
+    # ADR 0019's round-7 section adds 11 constraints: 6 enforced (the exact plane
+    # reduction, the quadrature order 1-4 bound, the round-6 family and deck reuse,
+    # the single-solve exact/sampled/force/energy recording, the analyser's
+    # non-monotone branch and the open force gate reference) and 5 prose-only (the
+    # measured family table and non-monotone verdict, the sampling-confound removal,
+    # the field-gate reading, the force and U/W' equivalence to round 6 and the next
+    # step), so the pin moves 164/115/49 -> 175/121/54 in the same commit.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 164
-    assert payload["enforced"] == 115
+    assert payload["constraints"] == 175
+    assert payload["enforced"] == 121
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 49
+    assert payload["prose_only"] == 54
     assert payload["dangling"] == []
