@@ -476,6 +476,132 @@ env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag res
 env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py analyse --kind energy --out build/team20-round5/energy.json --delta-mm 0.04
 ```
 
+## Round 6: the pole-field mesh family does not converge either
+
+Measured 2026-12-19 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), with
+`src/magwave/engines/elmer/force.py`, the geometry, `examples/team20-field-3000at.json`, the 4.5 %
+field-gate tolerance and the 5 % force bound unchanged. Records are in `build/team20-round6/`
+(gitignored) and were produced by `tools/team20_polefield_round6.py`; four recorded solves, total
+recorded solve time 3636.58 s, plus non-converged attempts on the finest level (L4).
+-- prose-only: measured round-6 study records, not asserted in CI
+
+### The family: one parameter moves, the clearance policy stays fixed
+
+Each level scales only the pole region's x and y element sizes from the shipped (3.0, 2.5) mm by
+0.8 (ratio 1.25 per level), with the shipped clearance policy held fixed (no `layer_overrides`, one
+1.6 mm layer across `[0.025, 0.0266]` m). The pole z element size is inert (the shipped pole axial
+spacing is 3.864 mm, 25 cells), every box face, every other region's element size and the coil
+current density are unchanged, and the clearance policy is not mixed with the round-3 change. L0
+reproduces the shipped mesh and the round-4/round-5 shipped values: 68850 hexes, 74060 nodes,
+`pole_mean_Bz = -1.744406 T`, reduced nodal force -90.781160 N, `U = 4.881562 J`, `W' = 6.250035 J`.
+The cell size range is 0.100 to 145.000 mm and `pole_axial_cells` is 25 at every level.
+Tolerance is 1e-5 throughout; L0 to L2 converged under the 40-iteration cap, L3 under a
+120-iteration cap.
+
+| level | scale | pole x/y (mm) | hexes | nodes | iters | residual | wall (s) | `pole_mean_Bz` (T) | refined (T) | grid delta | signed err vs -1.75 T | nodal `Fz` (N) | `U` (J) | `W'` (J) |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0 | 1 | 3 / 2.5 | 68850 | 74060 | 7 | 4.783e-06 | 190.81 | -1.744406 | -1.744575 | 0.0097 % | +0.3196 % | -90.781160 | 4.881562 | 6.250035 |
+| L1 | 0.8 | 2.4 / 2 | 78255 | 83904 | 13 | 4.943e-08 | 456.47 | -1.633254 | -1.644018 | 0.6547 % | +6.6712 % | -79.495670 | 1.218507 | 1.492143 |
+| L2 | 0.64 | 1.92 / 1.6 | 95940 | 102396 | 11 | 9.567e-06 | 474.16 | -1.830270 | -1.794802 | 1.9761 % | -4.5868 % | -92.149870 | 6.912018 | 9.693485 |
+| L3 | 0.512 | 1.536 / 1.28 | 112860 | 120060 | 45 | 1.444e-06 | 2515.14 | -1.965971 | -1.835725 | 7.0951 % | -12.3412 % | -91.308840 | 4.973303 | 6.335710 |
+
+The signed error is `(value + 1.75) / 1.75`: positive is weaker in magnitude than 1.75 T, negative
+is stronger. `refined` is the round-4 averaging grid refined from 9 x 5 to 17 x 9 samples; `grid
+delta` is the relative difference between the two. The nodal force and the energy totals come from
+the same solve as the field; the round-5 coenergy derivative was not computed at the family
+members because it needs two displaced solves per level (six more solves at this cost).
+
+### The sequence is not monotone and there is no observed order
+
+`pole_mean_Bz` coarse to fine reads -1.744406, -1.633254, -1.830270 and -1.965971 T on the declared
+9 x 5 averaging. The successive differences (fine minus coarse) are +0.111152 T (L0 to L1, spacing
+ratio 1.25), -0.197015 T (L1 to L2) and -0.135701 T (L2 to L3). The signs are +, -, -, so the
+sequence is not monotone; the analyser reports no observed order and no Richardson estimate. The
+field spread across the four levels is 0.332717 T (16.9238 % of the finest magnitude). The refined
+17 x 9 averaging gives -1.744575, -1.644018, -1.794802 and -1.835725 T, differences +0.100557,
+-0.150784 and -0.040923 T (also non-monotone) and a spread of 0.191707 T (10.4431 %).
+
+- **The pole field does not converge across the measured family.** `pole_mean_Bz` reads -1.744406,
+  -1.633254, -1.830270 and -1.965971 T over L0 to L3 on the declared averaging grid (differences
+  +0.111152, -0.197015, -0.135701 T; spread 0.332717 T, 16.9238 % of the finest magnitude), and
+  -1.744575, -1.644018, -1.794802, -1.835725 T on the refined grid (differences +0.100557,
+  -0.150784, -0.040923 T; spread 0.191707 T, 10.4431 %). No observed order and no Richardson
+  estimate can be derived from either sequence.
+  -- prose-only: measured on the pinned image in the round-6 study; the verdict is not asserted in CI
+- **The averaging grid refinement delta grows with mesh refinement and exceeds the mesh move at
+  L3.** The 9 x 5 against 17 x 9 refinement moves `pole_mean_Bz` by 0.0097 % (L0), 0.6547 % (L1),
+  1.9761 % (L2) and 7.0951 % (L3, 0.130246 T), larger than the 0.040923 T L2-to-L3 move of the
+  refined-grid value. The round-4 averaging rule is therefore not sampling-converged on the finer
+  meshes; it is recorded and left unchanged.
+  -- prose-only: measured on the pinned image; the round-4 averaging rule is deliberately not tuned
+- **The shipped mesh's 0.32 % field-gate agreement is a property of that mesh, not a converged
+  value.** The family straddles -1.75 T (+6.6712 % at L1, -4.5868 % at L2 and -12.3412 % at L3 on
+  the declared grid; +6.0561 %, -2.5601 % and -4.8986 % on the refined grid) with a spread far
+  wider than the 4.5 % tolerance, so L0's +0.3196 % (-1.744406 T) cannot be read as a
+  discretisation-converged result. The recorded value, the 4.5 % tolerance and the -1.75 T
+  reference are unchanged and the gate stays a shipped-mesh check that still passes there.
+  -- prose-only: measured mesh sensitivity of the field gate, reported and not re-baselined
+- **The resolved-clearance field sits inside the round-6 family spread and is not shown converged
+  either.** The round-3/4/5 resolved-clearance values -1.856865 to -1.861395 T (6.11 % to 6.37 %
+  off -1.75 T) and the round-2 ladder -1.857908, -2.011970 and -1.870937 T lie between the L2 and
+  L3 declared values; L3's refined-grid -1.835725 T is 0.022183 T (1.19 %) weaker than the
+  -1.857908 T resolved-clearance baseline. The clearance change is therefore not the dominant
+  driver of the pole field once the pole x/y mesh refines.
+  -- prose-only: measured comparison, not asserted in CI
+- **The finest family level did not converge within the nonlinear tolerance and is not a recorded
+  member.** L4 (scale 0.4096, pole x/y 1.2288 / 1.024 mm, 141750 hexes, 150144 nodes) ended at
+  3.130909e-05 after 40 iterations (3234 s) and at 5.143256e-05 after 84 iterations under a
+  120-iteration cap, with the residual rising rather than decaying; the tolerance stayed at 1e-5.
+  L3 also failed the first 40-iteration attempt (4.635709e-05) and converged in 45 iterations
+  under the 120-iteration cap (residual 1.444e-06).
+  -- prose-only: measured solver convergence, not asserted in CI
+
+### Verdict
+
+- **The family moves only the pole x/y element size at a fixed clearance policy.** The study
+  helper scales the pole region's x and y element sizes from the shipped (3.0, 2.5) mm and leaves
+  every box face, the pole z element size, every other region and the shipped one-layer clearance
+  policy untouched, so the parameter under test is not mixed with the round-3 clearance change.
+  -- enforced-by: tests/test_team20_polefield_round6.py::test_scale_pole_element_size
+- **Every family solve records the nodal force and the energy totals from one deck.** The study
+  SIF decorator enables `Separate Magnetic Energy = Logical True` and `Calculate Nodal Forces =
+  Logical True` on Solver 2 and appends the pole `Component` block in one pass, idempotently, so
+  one solve yields `pole_mean_Bz`, the reduced nodal force and `U`/`W'`.
+  -- enforced-by: tests/test_team20_polefield_round6.py::test_decorate_study_sif_real_deck_and_errors
+- **The analyser reports no observed order and no Richardson estimate for a non-monotone or
+  non-contracting sequence.** The round-6 declared sequence has differences with signs +, -, -, so
+  the analyser prints the successive differences and the spread and states plainly that there is
+  no observed order; the monotone-contracting and non-monotone branches are pinned by tests.
+  -- enforced-by: tests/test_team20_polefield_round6.py::test_analyse_family_convergence_branches_and_hygiene
+- **The force gate stays open and the strict `xfail` stays with it.** The family nodal force spans
+  -90.781160, -79.495670, -92.149870 and -91.308840 N (spread 12.654200 N, 14.31 % of the mean
+  magnitude 88.433885 N), 46.13 % to 69.39 % above 54.4 N, so neither closing condition is met.
+  The 5 % assertion is untouched, no recorded number is re-baselined and no solve gate is added to
+  CI.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **Round 6 does not re-baseline any recorded number and does not add a new gate.** The field
+  gate's 4.5 % tolerance and -1.75 T reference, the force gate's 5 % bound, 54.4 N and 41.95 %
+  note, the round-2 to round-5 numbers, `force.py`, the geometry and the 27 benchmarks are
+  unchanged. The next step is a pole-field family whose averaging rule is sampling-converged (a
+  plane reduction of the nodal field rather than point sampling), because a point-sampled average
+  moves by 7.10 % on the same solve at L3.
+  -- prose-only: proposed next step, not a constraint the tree can enforce
+
+Round-6 commands (each run from the repository root; records append to the JSON list):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round6.py level --tag L0 --scale 1.0 --out build/team20-round6/polefield.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round6.py level --tag L1 --scale 0.8 --out build/team20-round6/polefield.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round6.py level --tag L2 --scale 0.64 --out build/team20-round6/polefield.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round6.py level --tag L3 --scale 0.512 --max-iterations 120 --out build/team20-round6/polefield_L3.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round6.py level --tag L4 --scale 0.4096 --max-iterations 120 --out build/team20-round6/polefield_L4.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round6.py analyse --kind polefield --out build/team20-round6/polefield.json
+```
+
+L3 and L4 ran concurrently to separate record files; the L3 record was appended to
+`build/team20-round6/polefield.json` before the analysis. L4 wrote no record (exit 1, non-converged).
+
 ## Consequences
 
 - The surface now sits in a resolved air layer on all six faces in every ladder rung, and the force
