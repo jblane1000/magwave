@@ -849,6 +849,146 @@ env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round8.py analyse --ki
 L1, L2 and L3 ran concurrently to separate record files; the four records were combined into
 `build/team20-round8/polefield8_all.json` before the analysis.
 
+## Round 9: pole+coil axial-resolution family moves the mesh and field non-monotonically
+
+Measured 2026-12-19 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5, with
+the pole region z element size (`element_size[2]`, shipped 6.0 mm) and all four coil regions
+(`coil_py`, `coil_my`, `coil_px`, `coil_mx`) z element size (shipped 4.0 mm) scaled together by 0.8
+per level over four levels (`scale_z` 1 / 0.8 / 0.64 / 0.512), pole x/y held at shipped 3.0 /
+2.5 mm, coil x/y held at shipped 4.0 / 4.0 mm, every other region untouched, fixed shipped
+clearance policy (no `layer_overrides`), and the geometry, `examples/team20-field-3000at.json`,
+`src/magwave/engines/elmer/force.py`, the 4.5 % field-gate tolerance and the 5 % force bound
+unchanged. Records live in `build/team20-round9/` (gitignored), produced by
+`tools/team20_polefield_round9.py`; four recorded solves, total recorded solve time 1072.50 s. Cell
+size range is 0.100 to 145.000 mm at every level. `pole_axial_cells` is 25 / 31 / 38 / 48 and
+`pole_axial_mean_m` is 3.864 / 3.116 / 2.542 / 2.0125 mm (0.003864 / 0.003116129 / 0.002542105 /
+0.0020125 m) at L0 to L3. All four levels converged: L0 in 7 iterations at final relative residual
+4.7833146e-06; L1 in 7 at 3.2332792e-06; L2 in 7 at 1.6534124e-06; L3 in 6 at 3.1016994e-06 (L0 to
+L2 ran with the default 40-iteration cap, L3 with a 120-iteration cap). L1 to L3 meshes match the
+round-8 mesh-only probe exactly (78 030 / 88 740 / 104 040 hexes, 83 720 / 94 990 / 111 090 nodes,
+31 / 38 / 48 pole axial cells).
+-- prose-only: measured round-9 study records, not asserted in CI
+
+### Pole+coil axial-resolution family and measured table
+
+The round-9 tool reuses the round-7 exact plane reduction (`z = 0.075 m`, independently checked on
+each fixed solve by tensor-product Gauss-Legendre quadrature orders 1 to 4 against
+`QUADRATURE_REL_BOUND = 1e-9`) and the round-6 single-deck SIF decoration. It keeps the pre-Docker
+unchanged-mesh guard, which passes without `--allow-unchanged-mesh` here because scaling pole and
+coil z element sizes together changes the shared tensor-grid z axis.
+
+| tag | level | scale_z | pole x/y/z (mm) | coil x/y/z (mm) | hexes | nodes | cell range (mm) | pole_axial_cells | iterations | final residual | wall (s) | pole_exact_bz (T) | quad_max_rel_delta | pole_mean_bz (T, 9x5) | pole_mean_bz_refined (T, 17x9) | pole_mean_bz_rel_delta (%) | pole_exact_vs_sampled_rel_delta (%) | pole_exact_vs_refined_rel_delta (%) | elmer_nodal_force_z (N) | vtu_nodal_force_sum_z (N) | magnetic_field_energy_j (J) | magnetic_coenergy_j (J) |
+| --- | ---: | ---: | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0 | 0 | 1 | 3 / 2.5 / 6 | 4 / 4 / 4 | 68850 | 74060 | 0.100-145.000 | 25 | 7 | 4.783e-06 | 231.64 | -1.744407 | 3.819e-16 | -1.744406 | -1.744575 | 0.0097 | 0.0000 | 0.0096 | -90.781160 | -90.781159 | 4.881562E+00 | 6.250035E+00 |
+| L1 | 1 | 0.8 | 3 / 2.5 / 4.8 | 4 / 4 / 3.2 | 78030 | 83720 | 0.100-145.000 | 31 | 7 | 3.233e-06 | 285.89 | -1.744801 | 2.545e-16 | -1.744801 | -1.744970 | 0.0097 | 0.0000 | 0.0096 | -90.685190 | -90.685193 | 4.881195E+00 | 6.251054E+00 |
+| L2 | 2 | 0.64 | 3 / 2.5 / 3.84 | 4 / 4 / 2.56 | 88740 | 94990 | 0.100-145.000 | 38 | 7 | 1.653e-06 | 256.31 | -1.439178 | 0.000e+00 | -1.439165 | -1.439312 | 0.0103 | 0.0010 | 0.0093 | -66.525550 | -66.525546 | 2.518433E+00 | 2.936005E+00 |
+| L3 | 3 | 0.512 | 3 / 2.5 / 3.072 | 4 / 4 / 2.048 | 104040 | 111090 | 0.100-145.000 | 48 | 6 | 3.102e-06 | 298.66 | -1.347018 | 1.648e-16 | -1.347052 | -1.346392 | 0.0490 | 0.0025 | 0.0465 | -60.068670 | -60.068668 | 2.254764E+00 | 2.683795E+00 |
+
+L0 reproduces the shipped baseline (and round 8 L0) exactly: 68 850 hexes / 74 060 nodes,
+`pole_exact_bz` -1.744407 T, nodal force -90.781160 N, `U` 4.881562 J, `W'` 6.250035 J, old 9x5
+-1.744406 T, old 17x9 -1.744575 T, grid delta 0.0097 %, exact vs 9x5 0.0000 %, exact vs 17x9
+0.0096 %.
+
+### Why the family moves the mesh and the field
+
+Scaling the pole and four coil z element sizes together changes the shared tensor-grid z axis: the
+global z cell count is 45 / 51 / 58 / 68 (46 / 52 / 59 / 69 lines) at L0 to L3, driven by the coil
+boxes owning [0.0267, 0.1233] m, and `pole_axial_cells` rises 25 / 31 / 38 / 48. Region volumes
+are unchanged at every level (pole 2.46e-05 m^3, `coil_py`/`coil_my` 1.3041e-04 m^3,
+`coil_px`/`coil_mx` 6.7813e-05 m^3, yoke 2.8375e-04 m^3), so only the discretisation changes.
+
+Coarse to fine on `pole_exact_bz` (spacing ratio 1.25), the successive differences (fine minus
+coarse) are -0.000395, +0.305623 and +0.092160 T; the sequence is non-monotone (signs -, +, +), so
+there is no observed order and no Richardson estimate, and the field spread is 0.397784 T (29.5307 %
+of `|v_finest|`). The old 9x5 sampled sequence moves -0.000395, +0.305636, +0.092113 T (spread
+0.397749 T, 29.5274 %) and the 17x9 sequence moves -0.000395, +0.305657, +0.092921 T (spread
+0.398578 T, 29.6034 %).
+
+The move is concentrated between L1 and L2: the L0-to-L1 difference is -0.000395 T (field
+-1.744407 to -1.744801 T), while L1 to L2 is +0.305623 T (-1.744801 to -1.439178 T) and L2 to L3
+is +0.092160 T (-1.439178 to -1.347018 T). The same pattern appears in nodal force (-90.781160,
+-90.685190, -66.525550, -60.068670 N; L0 to L1 +0.096 N, L1 to L2 +24.160 N, L2 to L3 +6.457 N;
+spread 30.712490 N, 39.88 % of the mean magnitude 77.010 N) and in the energy totals (`U` 4.881562,
+4.881195, 2.518433, 2.254764 J; `W'` 6.250035, 6.251054, 2.936005, 2.683795 J). This is the same
+kind of mesh sensitivity the round-6 and round-7 pole x/y families measured (round 7 `pole_exact_bz`
+-1.744407, -1.632032, -1.789910, -1.835008 T; `U` 4.881562, 1.218507, 6.912018, 4.973303 J).
+
+Signed error of `pole_exact_bz` vs -1.75 T, `(value + 1.75) / 1.75`, is +0.3196 % (L0), +0.2971 %
+(L1), +17.7612 % (L2) and +23.0275 % (L3). Nodal force magnitudes sit 66.88 %, 66.70 %, 22.29 % and
+10.42 % above the 54.4 N force-gate reference; the strict xfail stays.
+
+As a measured observation, at L0 and L1 the `z = 0.075 m` sampling plane falls inside a cell (25
+and 31 pole axial cells), while at L2 and L3 it lands on an exact grid plane (38 and 48 axial
+cells), because the coil interval [0.0267, 0.1233] m splits into an even 38 or 48 cells. The exact
+plane reduction uses the same trilinear slice at every level, and the whole-domain `U` and `W'`
+move too, so plane alignment alone does not explain the L1 to L2 jump; it is recorded as an
+observation for a later joint x/y plus z family to test.
+
+- **The measured round-9 pole+coil z family moves the field strongly and non-monotonically and does
+  not converge.** Across L0 to L3, `pole_exact_bz` reads -1.744407, -1.744801, -1.439178 and
+  -1.347018 T, with successive differences -0.000395, +0.305623 and +0.092160 T (signs -, +, +),
+  spread 0.397784 T (29.5307 % of `|v_finest|`), no observed order and no Richardson estimate. L0
+  reproduces the shipped baseline exactly.
+  -- prose-only: measured on the pinned image in the round-9 study; family records and verdict are not asserted in CI
+- **Scaling pole and coil z element sizes together refines the shared tensor-grid z axis without
+  changing geometry.** The global z cell count moves 45 / 51 / 58 / 68, driven by the coil interval
+  [0.0267, 0.1233] m, `pole_axial_cells` rises 25 / 31 / 38 / 48, region volumes are unchanged, L1
+  to L3 meshes match the round-8 mesh-only probe, and at L2 and L3 (38 and 48 even cells) the
+  `z = 0.075 m` plane lands on an exact grid plane.
+  -- prose-only: measured mesh-axis behaviour and plane-alignment observation on the TEAM 20 assembly, reported prose not asserted in CI
+- **The field-gate reading is recorded, the gate is unchanged and no round 2 to 8 number is
+  re-baselined.** Signed error of `pole_exact_bz` vs -1.75 T reads +0.3196 % (L0), +0.2971 % (L1),
+  +17.7612 % (L2) and +23.0275 % (L3); L0 reproduces the shipped 0.32 % agreement, and the -1.75 T
+  reference and 4.5 % tolerance are unchanged.
+  -- prose-only: measured field-gate reading across round 9, reported and not re-baselined in CI
+- **The nodal force and `U`/`W'` totals from the same solves are recorded and the force gate is
+  unchanged.** Nodal force reads -90.781160, -90.685190, -66.525550 and -60.068670 N (66.88 %,
+  66.70 %, 22.29 % and 10.42 % above 54.4 N), `U` reads 4.881562, 4.881195, 2.518433 and 2.254764 J
+  and `W'` reads 6.250035, 6.251054, 2.936005 and 2.683795 J; the 5 % force gate and 54.4 N
+  reference are unchanged.
+  -- prose-only: measured round-9 force and energy totals from the same solves, not asserted in CI
+
+### Verdict
+
+- **The scaling helper scales only the pole and four coil regions' z element sizes together and
+  validates `scale_z` and the region definitions.**
+  -- enforced-by: tests/test_team20_polefield_round9.py::test_scale_pole_and_coil_z_element_size_and_validation
+- **The round-9 tool re-exports the round-7 exact plane reduction and round-6 SIF decoration
+  unchanged, with a round-9 refinement description.**
+  -- enforced-by: tests/test_team20_polefield_round9.py::test_reexports_and_refinement_desc
+- **The analyser orders by pole z spacing, reports no observed order and no Richardson estimate on
+  the non-monotone sequence, keeps the sampled comparison and is hygiene-clean.**
+  -- enforced-by: tests/test_team20_polefield_round9.py::test_analyse_family_branches_ordering_and_hygiene
+- **One record carries exact, declared 9x5, refined 17x9, nodal force and energy totals from one
+  solve and the record block displays the coil z size alongside them.**
+  -- enforced-by: tests/test_team20_polefield_round9.py::test_format_record_block
+- **The pre-Docker unchanged-mesh guard refuses `scale_z != 1.0` when the scaled axis lines match
+  the shipped case unless `--allow-unchanged-mesh` is passed, and the pole+coil family does change
+  the mesh.**
+  -- enforced-by: tests/test_team20_polefield_round9.py::test_mesh_unchanged_guard
+- **The force gate stays open and the strict `xfail` stays with it.** The 5 % force gate, 54.4 N
+  reference and strict `xfail` are unchanged.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **The next step is a joint pole x/y and pole+coil z family (or a factorial of the two knobs) to
+  separate transverse and axial resolution effects.** Each single-knob family is non-monotone on
+  this saturated model.
+  -- prose-only: proposed next step, not a constraint the tree can enforce
+
+Round-9 commands (each run from the repository root; records append to the JSON list):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round9.py level --tag L0 --scale-z 1.0 --out build/team20-round9/polefield9.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round9.py level --tag L1 --scale-z 0.8 --out build/team20-round9/polefield9_L1.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round9.py level --tag L2 --scale-z 0.64 --out build/team20-round9/polefield9_L2.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round9.py level --tag L3 --scale-z 0.512 --max-iterations 120 --out build/team20-round9/polefield9_L3.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round9.py analyse --kind polefield9 --out build/team20-round9/polefield9_all.json
+```
+
+L0 and L1 ran concurrently to separate record files; L2 and L3 ran concurrently to separate record
+files; the four records were combined into `build/team20-round9/polefield9_all.json` before the
+analysis.
+
 ## Consequences
 
 - The surface now sits in a resolved air layer on all six faces in every ladder rung, and the force
