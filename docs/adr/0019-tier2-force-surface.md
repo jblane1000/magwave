@@ -316,6 +316,166 @@ env -u PYTHONPATH .venv/bin/python tools/team20_force_round4.py analyse --kind n
 env -u PYTHONPATH .venv/bin/python tools/team20_force_round4.py analyse --kind saturated --out build/team20-round4/saturated.json --samples 33,17
 ```
 
+## Round 5: the force as a derivative of the magnetic coenergy
+
+Measured 2026-12-19 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), with
+`src/magwave/engines/elmer/force.py`, the geometry, `examples/team20-field-3000at.json` and the
+5 % bound unchanged. Records are in `build/team20-round5/` (gitignored) and were produced by
+`tools/team20_force_round5.py`; 13 recorded solves plus one non-converged attempt, total recorded
+solve time 2734.51 s. Every recorded solve converged with tolerance 1e-5 and iteration cap 40
+(7 Newton iterations on the shipped mesh, 8 and 10 on the resolved-clearance mesh; final relative
+residuals 2.749e-06 to 7.358e-06 on the shipped mesh and 4.294e-06, 5.174e-06 on the
+resolved-clearance mesh).
+-- prose-only: measured round-5 study records, not asserted in CI
+
+### Quantity and thermodynamic potential
+
+Elmer's `MagnetoDynamicsCalcFields` (Solver 2) writes the total magnetic energy and coenergy over
+the whole mesh when `Separate Magnetic Energy = Logical True` is added to Solver 2 and
+`Max Output Level` is raised to 10. On the base shipped-mesh solve at `delta = 0` it prints
+`Magnetic Field Energy: 4.881562E+00`, `Magnetic Coenergy: 6.250035E+00` and
+`Electric Field Energy: 0.000000E+00` (68850 hexes, 74060 nodes, cell size range 0.100 to
+145.000 mm, 7 iterations, residual 4.783e-06, `pole_mean_Bz = -1.744406 T`, wall 206.66 s).
+`Magnetic Field Energy` is `U = integral of integral_0^B H(b) db dV`; `Magnetic Coenergy` is
+`W' = integral (H.B - integral_0^B H db) dV = integral_0^H B(h) dh dV`. At fixed current in a
+nonlinear B-H material the force is `F_z = +dW'/dz` (coenergy is the correct thermodynamic
+potential); `U` is the potential at fixed flux linkage and `-dU/dz` is reported only as a labelled
+comparison. On the shipped mesh at `delta = 0.04 mm` the energy differential reads -42.987500 N
+against the coenergy force -95.150000 N, so the choice of potential changes the answer by more
+than a factor of two.
+
+- **The estimator differentiates coenergy, not energy.** Every record stores both totals and the
+  analysis computes `Fz_coenergy = (W'(+delta) - W'(-delta)) / (2 delta)` as the force, with
+  `Fz_energy = -(U(+delta) - U(-delta)) / (2 delta)` labelled as the comparison, so a fixed-current
+  nonlinear material cannot silently be differentiated as a linear one.
+  -- enforced-by: tests/test_team20_force_round5.py::test_central_difference_force_and_roundoff_bound
+- **The displacement moves the pole air-gap face, not the whole pole box.** The pole z-min is
+  shifted to `0.0266 + delta` metres with the pole z-max fixed at `0.125` metres, so the clearance
+  is `0.0016 + delta` and the pole stays fused to the top yoke plate. A literal translation of the
+  whole pole box would overlap the top plate for positive delta and open a delta air gap at the
+  top contact for negative delta, which changes the circuit discontinuously.
+  -- enforced-by: tests/test_team20_force_round5.py::test_displace_pole_axial
+
+### Step-size ladder on the shipped mesh
+
+Each row is a separate full solve of the same 3000 AT case at the displaced pole face. Shipped
+mesh is 68850 hexes and 74060 nodes, cell size max 145.000 mm, `pole_mean_Bz` between -1.750185 T
+and -1.738910 T. The `delta = 0` row is the base geometry; each positive and negative row is one
+half of a central difference. Every row converged in 7 Newton iterations.
+
+| tag | delta (mm) | cell min (mm) | residual | wall (s) | `pole_mean_Bz` (T) | `U` (J) | `W'` (J) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ship_d0 | 0.00 | 0.100 | 4.783e-06 | 206.66 | -1.744406 | 4.881562 | 6.250035 |
+| ship_dp0.01 | +0.01 | 0.090 | 4.937e-06 | 163.62 | -1.744047 | 4.881990 | 6.249085 |
+| ship_dn0.01 | -0.01 | 0.110 | 4.343e-06 | 163.62 | -1.744765 | 4.881131 | 6.250989 |
+| ship_dp0.02 | +0.02 | 0.080 | 4.721e-06 | 163.76 | -1.743688 | 4.882415 | 6.248139 |
+| ship_dn0.02 | -0.02 | 0.120 | 3.973e-06 | 163.14 | -1.745125 | 4.880698 | 6.251948 |
+| ship_dp0.04 | +0.04 | 0.060 | 4.675e-06 | 163.60 | -1.742971 | 4.883261 | 6.246266 |
+| ship_dn0.04 | -0.04 | 0.140 | 3.246e-06 | 164.24 | -1.745845 | 4.879822 | 6.253878 |
+| ship_dp0.08 | +0.08 | 0.020 | 5.334e-06 | 163.12 | -1.741535 | 4.884917 | 6.242554 |
+| ship_dn0.08 | -0.08 | 0.180 | 2.749e-06 | 163.38 | -1.747287 | 4.878037 | 6.257798 |
+| ship_dp0.16 | +0.16 | 0.060 | 7.358e-06 | 184.23 | -1.738910 | 4.887831 | 6.235922 |
+| ship_dn0.16 | -0.16 | 0.260 | 5.765e-06 | 163.86 | -1.750185 | 4.874301 | 6.265828 |
+
+Central differences from the same records, with the ES15.6 log round-off bound:
+
+| delta (mm) | `Fz` coenergy (N) | `Fz` energy (N) | round-off bound (N) |
+| ---: | ---: | ---: | ---: |
+| 0.01 | -95.200000 | -42.950000 | 0.050000 |
+| 0.02 | -95.225000 | -42.925000 | 0.025000 |
+| 0.04 | -95.150000 | -42.987500 | 0.012500 |
+| 0.08 | -95.275000 | -43.000000 | 0.006250 |
+| 0.16 | -93.456250 | -42.281250 | 0.003125 |
+
+The successive differences coarse to fine are +1.818750 N (0.16 to 0.08 mm), -0.125000 N (0.08 to
+0.04 mm), +0.075000 N (0.04 to 0.02 mm) and -0.025000 N (0.02 to 0.01 mm). The signs alternate, so
+there is no observed order and no Richardson estimate.
+
+- **The step-size derivative stabilises over 0.01 to 0.08 mm and jumps at 0.16 mm.** Four delta
+  values spanning 8x give -95.200000, -95.225000, -95.150000 and -95.275000 N, an observed spread
+  of 0.125000 N (0.1313 % of the mean magnitude 95.2125 N), with a log round-off bound of 0.050000 N
+  at the finest step and 0.006250 N at 0.08 mm. At 0.16 mm the pole bottom face moves to
+  z = 0.02676 m, past the coil-bottom grid line at 0.0267 m, so the pole axial cell count changes
+  from 25 to 26 and the force jumps by 1.818750 N (1.9173 % of the mean) away from the window. A
+  further +0.32 mm attempt (z = 0.02692 m) did not converge in 40 Newton iterations (final relative
+  residual 3.453943e-05, 902 s) and was not recorded; -0.32 mm was not run.
+  -- prose-only: measured on the pinned image; the step-size ladder is a reported measurement, not asserted in CI
+- **The chosen step is 0.04 mm and its same-mesh error is the observed window spread.** 0.04 mm sits
+  at the centre of the stable 0.01 to 0.08 mm window, away from the 0.01 mm round-off floor and the
+  0.1 mm grid-topology boundary, and gives `Fz = -95.150000 N` with a same-mesh error of 0.125000 N
+  (0.1313 %) and a round-off bound of 0.012500 N. The mesh topology (68850 hexes, 74060 nodes) is
+  unchanged across the window while the gap cell size changes with delta, so step-size and mesh
+  discretisation are not fully separable on this mesh.
+  -- prose-only: measured on the pinned image; step choice is a reported decision, not asserted in CI
+
+### Second mesh: the round-3 resolved-clearance family
+
+The chosen delta = 0.04 mm repeated at 3000 AT on the resolved-clearance mesh: pole x/y element
+size 1.75 mm, 3 clearance layers across the remaining gap, 99640 hexes and 106272 nodes, cell size
+max 145.000 mm, `pole_mean_Bz` -1.856406 T (+0.04 mm) and -1.859405 T (-0.04 mm), consistent with
+the round-3 resolved-clearance baseline -1.857908 T.
+
+| tag | delta (mm) | cell min (mm) | iterations | residual | wall (s) | `U` (J) | `W'` (J) | `Fz` coenergy (N) | `Fz` energy (N) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| res_dp0.04 | +0.04 | 0.060 | 10 | 4.294e-06 | 465.25 | 4.955296 | 6.320090 | -96.975000 | -43.975000 |
+| res_dn0.04 | -0.04 | 0.140 | 8 | 5.174e-06 | 406.02 | 4.951778 | 6.327848 | same pair | same pair |
+
+- **The cross-mesh delta is 1.825000 N (1.90 %) and the comparison against 54.4 N is meaningful.**
+  On the shipped mesh the energy-derivative force is -95.150000 N and on the resolved-clearance
+  mesh it is -96.975000 N, a difference of 1.825000 N (1.90 % of the mean magnitude 96.0625 N)
+  against a same-mesh step-size spread of 0.125000 N (0.13 %) and a round-off bound of 0.012500 N.
+  The error bar is about 1.90 % (mesh-dominated), which is small against the 74.91 % miss to
+  54.4 N: the miss is not estimator noise. On the same shipped mesh and operating point the
+  energy-derivative number is 13.177986 N (16.08 %) larger in magnitude than the round-4 Maxwell
+  value -81.972014 N at (33, 17) and 4.368840 N (4.81 %) larger than the round-4 nodal value
+  -90.781160 N, so the two volume virtual-work formulations agree to 4.81 % while the Maxwell
+  surface at (33, 17) remains 16.08 % away. On the resolved-clearance mesh the round-3 baseline
+  Maxwell value at (33, 17) is -78.473264 N, 18.502 N (23.58 %) smaller in magnitude than the
+  -96.975000 N energy derivative.
+  -- prose-only: measured on the pinned image in this study; not asserted in CI
+
+### Verdict against the gate
+
+Neither closing condition of the force gate is met. There is no observed order in the delta ladder
+(the successive differences alternate in sign), so there is no Richardson estimate to compare, and
+the measured force -95.150000 N on the shipped mesh is 74.91 % high against 54.4 N (the
+resolved-clearance value -96.975000 N is 78.26 % high). The 5 % bound, the 41.95 % note, the field
+gate's 4.5 % tolerance and `tests/test_elmer_team20.py::test_team20_force_gate_at_3000at` with its
+strict xfail are unchanged.
+
+- **The force gate stays open, and the strict `xfail` stays with it.** Neither closing condition is
+  met: there is no observed order with a Richardson estimate, and the energy-derivative value is
+  74.91 % from 54.4 N on the shipped mesh and 78.26 % from it on the resolved-clearance mesh. The
+  5 % assertion is untouched.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **Round 5 does not re-baseline any recorded number and does not add a new gate.** The energy
+  derivative gives an estimator whose own step-size error is 0.13 % and cross-mesh error is 1.90 %,
+  and all three formulations still miss 54.4 N by 50.68 % (Maxwell at (33, 17)), 66.88 % (nodal)
+  and 74.91 % (energy derivative) at 3000 AT on the shipped mesh. Further work needs a mesh family
+  where the pole field itself settles (the 0.32 % field-gate agreement is a shipped-mesh result and
+  the resolved-clearance field reads 6.17 % to 6.37 % from -1.75 T), not another post-processor.
+  -- prose-only: proposed next step, not a constraint the tree can enforce
+
+Round-5 commands (each run from the repository root; records append to the JSON list):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_d0 --delta-mm=0 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dp0.01 --delta-mm=0.01 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dn0.01 --delta-mm=-0.01 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dp0.02 --delta-mm=0.02 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dn0.02 --delta-mm=-0.02 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dp0.04 --delta-mm=0.04 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dn0.04 --delta-mm=-0.04 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dp0.08 --delta-mm=0.08 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dn0.08 --delta-mm=-0.08 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dp0.16 --delta-mm=0.16 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag ship_dn0.16 --delta-mm=-0.16 --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag res_dp0.04 --delta-mm=0.04 --resolved --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py energy --tag res_dn0.04 --delta-mm=-0.04 --resolved --out build/team20-round5/energy.json
+env -u PYTHONPATH .venv/bin/python tools/team20_force_round5.py analyse --kind energy --out build/team20-round5/energy.json --delta-mm 0.04
+```
+
 ## Consequences
 
 - The surface now sits in a resolved air layer on all six faces in every ladder rung, and the force
