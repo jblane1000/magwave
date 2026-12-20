@@ -989,6 +989,185 @@ L0 and L1 ran concurrently to separate record files; L2 and L3 ran concurrently 
 files; the four records were combined into `build/team20-round9/polefield9_all.json` before the
 analysis.
 
+## Round 10: joint pole x/y by pole+coil z factorial is non-monotone with a J3 solver ceiling
+
+Measured 2026-12-19 to 2026-12-20 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5, as a
+joint pole x/y by pole+coil z resolution factorial: the pole region x and y element sizes (shipped
+3.0 / 2.5 mm) are scaled by `scale_xy` through the round-6 helper and the pole region z element
+size (shipped 6.0 mm) plus all four coil regions (`coil_py`, `coil_my`, `coil_px`, `coil_mx`) z
+element size (shipped 4.0 mm) are scaled together by `scale_z` through the round-9 helper, composed
+on the same case copy; coil x/y are held at shipped 4.0 / 4.0 mm, every other region is untouched,
+fixed shipped clearance policy (no `layer_overrides`), and the geometry,
+`examples/team20-field-3000at.json`, `src/magwave/engines/elmer/force.py`, the 4.5 % field-gate
+tolerance and the 5 % force bound are unchanged. Records live in `build/team20-round10/`
+(gitignored), produced by `tools/team20_polefield_round10.py`; five recorded solves (J0, J1, J2, X,
+Y), total recorded solve time 2010.41 s. Cell size range is 0.100 to 145.000 mm at every level.
+`pole_axial_cells` is 25 / 31 / 38 / 25 / 38 and `pole_axial_mean_m` is 3.864 / 3.116129 / 2.542105
+/ 3.864 / 2.542105 mm at J0, J1, J2, X, Y. All five recorded levels converged: J0 in 7 iterations
+at final relative residual 4.7833146e-06; J1 in 12 at 7.8050109e-06; J2 in 10 at 7.473374e-07; X in
+11 at 9.5665706e-06; Y in 7 at 1.6534124e-06 (all with the default 40-iteration cap).
+
+### Joint pole x/y by pole+coil z factorial and measured table
+
+The round-10 tool reuses the round-7 exact plane reduction (`z = 0.075 m`, independently checked on
+each fixed solve by tensor-product Gauss-Legendre quadrature orders 1 to 4 against
+`QUADRATURE_REL_BOUND = 1e-9`) and the round-6 single-deck SIF decoration. It keeps the pre-Docker
+unchanged-mesh guard, which passes without `--allow-unchanged-mesh` because every non-(1, 1)
+scaling in the joint family changes the shared tensor grid.
+
+| tag | level | scale_xy | scale_z | pole x/y/z (mm) | coil x/y/z (mm) | hexes | nodes | cell range (mm) | pole_axial_cells | iterations | final residual | wall (s) | pole_exact_bz (T) | quad_max_rel_delta | pole_mean_bz (T, 9x5) | pole_mean_bz_refined (T, 17x9) | pole_mean_bz_rel_delta (%) | pole_exact_vs_sampled_rel_delta (%) | pole_exact_vs_refined_rel_delta (%) | elmer_nodal_force_z (N) | vtu_nodal_force_sum_z (N) | magnetic_field_energy_j (J) | magnetic_coenergy_j (J) |
+| --- | ---: | ---: | ---: | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| J0 | 0 | 1 | 1 | 3 / 2.5 / 6 | 4 / 4 / 4 | 68850 | 74060 | 0.100-145.000 | 25 | 7 | 4.783e-06 | 181.13 | -1.744407 | 3.819e-16 | -1.744406 | -1.744575 | 0.0097 | 0.0000 | 0.0096 | -90.781160 | -90.781159 | 4.881562E+00 | 6.250035E+00 |
+| J1 | 1 | 0.8 | 0.8 | 2.4 / 2 / 4.8 | 4 / 4 / 3.2 | 88689 | 94848 | 0.100-145.000 | 31 | 12 | 7.805e-06 | 450.65 | -1.639714 | 0.000e+00 | -1.641753 | -1.651488 | 0.5894 | 0.1243 | 0.7180 | -81.897560 | -81.897556 | 1.255728E+00 | 1.527854E+00 |
+| J2 | 2 | 0.64 | 0.64 | 1.92 / 1.6 / 3.84 | 4 / 4 / 2.56 | 123656 | 131334 | 0.100-145.000 | 38 | 10 | 7.473e-07 | 647.90 | -1.663006 | 4.006e-16 | -1.700692 | -1.667572 | 1.9861 | 2.2662 | 0.2746 | -75.517620 | -75.517617 | 1.930870E+00 | 2.139981E+00 |
+| X | -1 | 0.64 | 1 | 1.92 / 1.6 / 6 | 4 / 4 / 4 | 95940 | 102396 | 0.100-145.000 | 25 | 11 | 9.567e-06 | 484.25 | -1.789910 | 2.481e-16 | -1.830270 | -1.794802 | 1.9761 | 2.2548 | 0.2733 | -92.149870 | -92.149865 | 6.912018E+00 | 9.693485E+00 |
+| Y | -1 | 1 | 0.64 | 3 / 2.5 / 3.84 | 4 / 4 / 2.56 | 88740 | 94990 | 0.100-145.000 | 38 | 7 | 1.653e-06 | 246.47 | -1.439178 | 0.000e+00 | -1.439165 | -1.439312 | 0.0103 | 0.0010 | 0.0093 | -66.525550 | -66.525546 | 2.518433E+00 | 2.936005E+00 |
+
+J0 reproduces the shipped baseline (and rounds 7, 8 and 9 L0) exactly: 68 850 hexes / 74 060 nodes,
+`pole_exact_bz` -1.744407 T, nodal force -90.781160 N, `U` 4.881562 J, `W'` 6.250035 J, declared
+9x5 -1.744406 T, refined 17x9 -1.744575 T, grid delta 0.0097 %, exact vs 9x5 0.0000 %, exact vs 17x9
+0.0096 %.
+
+### J3 non-convergence
+
+J3 `(scale_xy, scale_z)` = (0.512, 0.512), the finest rung of the joint ladder with pole x/y/z
+1.536 / 1.28 / 3.072 mm and coil x/y/z 4 / 4 / 2.048 mm, did not converge and is recorded as a
+solver ceiling rather than a result. The first attempt hit the tool's 7200 s ElmerSolver wall-time
+cap and exited with `ERROR: ElmerSolver timed out after 7200 s` (`build/team20-round10/J3.log`). A
+diagnostic probe on the identical J3 mesh (`build/team20-round10/j3probe`, 170 544 elements and
+180 090 nodes) ran for about 2.5 h with `Nonlinear System Max Iterations = 120` and tolerance 1e-5,
+and ended with `ERROR:: ComputeChange: Nonlinear iteration did not converge to tolerance`
+(`build/team20-round10/j3probe/solve.log`). From iteration 6 to iteration 119 the relative change
+oscillates inside 3.711e-05 to 6.371e-05 (mean 5.325e-05): iteration 6 reads 5.588e-05, iteration 17
+is the low point 3.711e-05, iteration 96 is the high point 6.371e-05, and iteration 119 reads
+4.740e-05. The tolerance of 1e-5 is never reached and iteration 120 stops without printing a
+residual. J2 converged in 10 iterations at 7.473374e-07 relative residual. J3 is therefore absent
+from the measured table and the ladder has three converged rungs (J0, J1, J2). The tolerance stays
+1e-5, the pinned image is unchanged, no solver setting was retuned, and the ceiling is a property
+of this mesh on this configuration, not a slow solve.
+
+### Joint ladder, factorial decomposition and cross-leg equivalence
+
+Joint-ladder records are J0 `(1, 1)`, J1 `(0.8, 0.8)` and J2 `(0.64, 0.64)`; X `(0.64, 1)` and Y
+`(1, 0.64)` are the cross legs at the 0.64 level and the analyser excludes them from the ladder.
+The combined pole spacing geometric mean `h = (hx * hy * hz) ** (1/3)` is 3.55689 / 2.84551 /
+2.27641 mm at J0 to J2 (ratio r = 1.25 per rung). Coarse to fine successive differences (fine minus
+coarse) on `pole_exact_bz` are +0.104693 T (J0 to J1) and -0.023292 T (J1 to J2). The signs are +,
+-, so the sequence is non-monotone, has no observed order and no Richardson estimate; the field
+spread is 0.104693 T (6.2954 % of `|v_finest|`). The declared 9x5 sampled sequence moves +0.102653,
+-0.058939 T (spread 0.102653 T, 6.0360 %) and the refined 17x9 sequence moves +0.093088, -0.016085
+T (spread 0.093088 T, 5.5822 %).
+
+The same ladder in nodal force reads -90.781160, -81.897560, -75.517620 N (fine minus coarse
++8.883600, +6.379940 N; spread 15.263540 N, 18.45 % of the mean magnitude 82.732 N). `U` reads
+4.881562, 1.255728, 1.930870 J and `W'` reads 6.250035, 1.527854, 2.139981 J.
+
+This is a single-level 2x2 factorial at the 0.64 spacing level with no error bar.
+
+| quantity | f(J0) | f(X) | f(Y) | f(J2) | main xy | main z | interaction |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| pole_exact_bz (T) | -1.744407 | -1.789910 | -1.439178 | -1.663006 | -0.045503 | +0.305229 | -0.178324 |
+| nodal Fz (N) | -90.781160 | -92.149870 | -66.525550 | -75.517620 | -1.368710 | +24.255610 | -7.623360 |
+| U (J) | 4.881562 | 6.912018 | 2.518433 | 1.930870 | +2.030456 | -2.363129 | -2.618019 |
+| W' (J) | 6.250035 | 9.693485 | 2.936005 | 2.139981 | +3.443450 | -3.314030 | -4.239474 |
+
+Here `main xy = f(X) - f(J0)`, `main z = f(Y) - f(J0)` and `interaction = f(J2) - f(X) - f(Y) +
+f(J0)`. Transverse refinement alone moves `pole_exact_bz` by -0.045503 T (2.6 % of baseline), axial
+refinement alone moves it by +0.305229 T (17.5 % of baseline), and the interaction is -0.178324 T,
+58 % of the axial main effect. The axial knob dominates the movement, but the interaction is too
+large to attribute the J2 reading to a sum of the two single-knob effects. The joint ladder still
+reverses direction between J1 and J2, so the joint family does not settle the field either.
+
+X `(0.64, 1)` reproduces round-7 L2 exactly on this tool: 95 940 hexes / 102 396 nodes, 11
+iterations, residual 9.567e-06, `pole_exact_bz` -1.789910 T, 9x5 -1.830270 T, 17x9 -1.794802 T,
+nodal `Fz` -92.149870 N, `U` 6.912018 J, `W'` 9.693485 J. Y `(1, 0.64)` reproduces round-9 L2
+exactly: 88 740 hexes / 94 990 nodes, 38 pole axial cells, 7 iterations, residual 1.653e-06,
+`pole_exact_bz` -1.439178 T, 9x5 -1.439165 T, 17x9 -1.439312 T, nodal `Fz` -66.525550 N, `U`
+2.518433 J, `W'` 2.936005 J. Only the wall time differs from the earlier rounds (X 484.25 s against
+round-7 L2 557.67 s; Y 246.47 s against round-9 L2 256.31 s), which is an independent solve of the
+same mesh.
+
+Signed error of `pole_exact_bz` vs -1.75 T, `(value + 1.75) / 1.75`, is +0.3196 % (J0), +6.3020 %
+(J1), +4.9711 % (J2), -2.2806 % (X) and +17.7612 % (Y). Nodal force magnitudes sit 66.88 %,
+50.55 %, 38.82 %, 69.39 % and 22.29 % above the 54.4 N force-gate reference; the strict xfail
+stays. The -1.75 T reference, 4.5 % field tolerance, 5 % force bound and all round 2 to 9 numbers
+are unchanged.
+
+- **The measured round-10 joint ladder is non-monotone and does not converge, and J0 reproduces the
+  shipped baseline exactly.** Across J0, J1 and J2, `pole_exact_bz` reads -1.744407, -1.639714 and
+  -1.663006 T (successive differences +0.104693 and -0.023292 T, spread 0.104693 T, 6.2954 % of
+  `|v_finest|`, no observed order and no Richardson estimate), and J0 matches the shipped baseline.
+  -- prose-only: measured on the pinned image in the round-10 study; family records and verdict are not asserted in CI
+- **The 0.64 single-level 2x2 factorial shows axial dominance with a large interaction that
+  prevents separating the two knobs.** On `pole_exact_bz`, main xy reads -0.045503 T, main z reads
+  +0.305229 T and the interaction reads -0.178324 T (58 % of the axial main effect), with no error
+  bar.
+  -- prose-only: measured round-10 factorial decomposition on the pinned image, not asserted in CI
+- **Cross legs X and Y reproduce round-7 L2 and round-9 L2 exactly.** X `(0.64, 1)` matches round-7
+  L2 and Y `(1, 0.64)` matches round-9 L2 on mesh counts, iterations, residual, `pole_exact_bz`,
+  sampled averages, nodal `Fz`, `U` and `W'`, differing only in independent wall time.
+  -- prose-only: measured cross-round equivalence on the pinned image, not asserted in CI
+- **J3 `(0.512, 0.512)` is recorded as a solver ceiling rather than a result.** The first attempt
+  hit the 7200 s timeout, and a diagnostic probe on the identical 170 544-element / 180 090-node
+  mesh ran 120 iterations at tolerance 1e-5 with relative change stalled in 3.711e-05 to 6.371e-05.
+  -- prose-only: measured J3 non-convergence and diagnostic probe log on the pinned image, not asserted in CI
+- **The field-gate reading is recorded, the gate is unchanged and no round 2 to 9 number is
+  re-baselined.** Signed error of `pole_exact_bz` vs -1.75 T reads +0.3196 % (J0), +6.3020 % (J1),
+  +4.9711 % (J2), -2.2806 % (X) and +17.7612 % (Y); the -1.75 T reference and 4.5 % tolerance are
+  unchanged.
+  -- prose-only: measured field-gate reading across round 10, reported and not re-baselined in CI
+- **The nodal force and `U`/`W'` totals from the same solves are recorded and the force gate is
+  unchanged.** Nodal force reads -90.781160, -81.897560, -75.517620, -92.149870 and -66.525550 N
+  (66.88 %, 50.55 %, 38.82 %, 69.39 % and 22.29 % above 54.4 N), `U` reads 4.881562, 1.255728,
+  1.930870, 6.912018 and 2.518433 J and `W'` reads 6.250035, 1.527854, 2.139981, 9.693485 and
+  2.936005 J; the 5 % force gate and 54.4 N reference are unchanged.
+  -- prose-only: measured round-10 force and energy totals from the same solves, not asserted in CI
+
+### Verdict
+
+- **The scaling helper composes the round-6 pole x/y helper and the round-9 pole+coil z helper on
+  one case copy, owns pole x/y and pole+coil z only, is order-independent, and validates both
+  scales and the region definitions.**
+  -- enforced-by: tests/test_team20_polefield_round10.py::test_scale_polefield_element_sizes_and_validation
+- **The round-10 tool re-exports the round-7 exact plane reduction and round-6 SIF decoration
+  unchanged, with a round-10 refinement description.**
+  -- enforced-by: tests/test_team20_polefield_round10.py::test_reexports_and_refinement_desc
+- **The analyser orders the joint ladder by combined pole spacing, reports no observed order and no
+  Richardson estimate on the non-monotone sequence, keeps the sampled comparison, prints the
+  single-level 2x2 factorial decomposition at 0.64 and is hygiene-clean.**
+  -- enforced-by: tests/test_team20_polefield_round10.py::test_analyse_family_branches_factorial_and_hygiene
+- **One record carries exact, declared 9x5, refined 17x9, nodal force and energy totals from one
+  solve and the record block displays both scales and the pole and coil sizes.**
+  -- enforced-by: tests/test_team20_polefield_round10.py::test_format_record_block
+- **The pre-Docker unchanged-mesh guard refuses non-1 scales when the scaled axis lines match the
+  shipped case unless --allow-unchanged-mesh is passed, and the joint family does change the
+  mesh.**
+  -- enforced-by: tests/test_team20_polefield_round10.py::test_mesh_unchanged_guard
+- **The force gate stays open and the strict xfail stays with it.** The 5 % force gate, 54.4 N
+  reference and strict xfail are unchanged.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **Round 10 closes on the five converged records with no solver retune and no further solve
+  proposed in this round.** Tolerance stays 1e-5, the pinned image is unchanged, and J3 remains
+  documented as a solver ceiling on this configuration.
+  -- prose-only: closing disposition of the round-10 study, not a constraint the tree can enforce
+
+Round-10 commands (each run from the repository root; records append to the JSON list):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round10.py level --tag J0 --scale-xy 1.0 --scale-z 1.0 --out build/team20-round10/polefield10.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round10.py level --tag J1 --scale-xy 0.8 --scale-z 0.8 --out build/team20-round10/polefield10_J1.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round10.py level --tag J2 --scale-xy 0.64 --scale-z 0.64 --out build/team20-round10/polefield10_J2.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round10.py level --tag J3 --scale-xy 0.512 --scale-z 0.512 --max-iterations 120 --out build/team20-round10/polefield10_J3.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round10.py level --tag X --scale-xy 0.64 --scale-z 1.0 --out build/team20-round10/polefield10_X.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round10.py level --tag Y --scale-xy 1.0 --scale-z 0.64 --out build/team20-round10/polefield10_Y.json
+env -u PYTHONPATH .venv/bin/python tools/team20_polefield_round10.py analyse --kind polefield10 --out build/team20-round10/polefield10_all.json
+```
+
+J0, J1, J2, X and Y ran to separate record files and were combined into
+`build/team20-round10/polefield10_all.json` before the analysis; the J3 attempt produced no record
+and is documented above from its timeout log and probe.
+
 ## Consequences
 
 - The surface now sits in a resolved air layer on all six faces in every ladder rung, and the force
