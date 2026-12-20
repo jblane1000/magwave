@@ -482,11 +482,21 @@ def test_mapper_counts_on_this_tree():
     # measured non-monotone verdict, the shared tensor-grid refinement and plane
     # alignment observation, the field-gate reading, the force and U/W' totals and
     # the next step), so the pin moves 186/127/59 -> 197/133/64 in the same commit.
+    # ADR 0019's round-10 section adds 13 constraints: 6 enforced (the composed
+    # pole x/y and pole+coil z scaling helper and validation, the round-7/round-6
+    # re-exports and refinement description, the analyser's ordering/non-monotone/
+    # factorial/hygiene checks, the single-solve record block formatting, the
+    # pre-Docker unchanged-mesh guard and the open force gate reference) and 7
+    # prose-only (the measured non-monotone joint ladder and J0 baseline, the 0.64
+    # 2x2 factorial reading, cross-leg X and Y equivalence, the J3 solver ceiling,
+    # the field-gate reading, the nodal force and U/W' totals and the round close
+    # with no retune or further solve), so the pin moves 197/133/64 -> 210/139/71
+    # in the same commit.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 197
-    assert payload["enforced"] == 133
+    assert payload["constraints"] == 210
+    assert payload["enforced"] == 139
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 64
+    assert payload["prose_only"] == 71
     assert payload["dangling"] == []
