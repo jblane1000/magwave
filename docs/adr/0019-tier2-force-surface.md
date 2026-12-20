@@ -1072,8 +1072,9 @@ This is a single-level 2x2 factorial at the 0.64 spacing level with no error bar
 | U (J) | 4.881562 | 6.912018 | 2.518433 | 1.930870 | +2.030456 | -2.363129 | -2.618019 |
 | W' (J) | 6.250035 | 9.693485 | 2.936005 | 2.139981 | +3.443450 | -3.314030 | -4.239474 |
 
-Here `main xy = f(X) - f(J0)`, `main z = f(Y) - f(J0)` and `interaction = f(J2) - f(X) - f(Y) +
-f(J0)`. Transverse refinement alone moves `pole_exact_bz` by -0.045503 T (2.6 % of baseline), axial
+Here `main xy` is `f(X)` minus `f(J0)`, `main z` is `f(Y)` minus `f(J0)` and `interaction` is `f(J2)`
+minus `f(X)` minus `f(Y)` plus `f(J0)`. Transverse refinement alone moves `pole_exact_bz` by
+-0.045503 T (2.6 % of baseline), axial
 refinement alone moves it by +0.305229 T (17.5 % of baseline), and the interaction is -0.178324 T,
 58 % of the axial main effect. The axial knob dominates the movement, but the interaction is too
 large to attribute the J2 reading to a sum of the two single-knob effects. The joint ladder still
