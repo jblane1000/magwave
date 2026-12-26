@@ -492,11 +492,19 @@ def test_mapper_counts_on_this_tree():
     # the field-gate reading, the nodal force and U/W' totals and the round close
     # with no retune or further solve), so the pin moves 197/133/64 -> 210/139/71
     # in the same commit.
+    # ADR 0019's round-11 section adds 13 constraints: 8 enforced (the V1 builder
+    # single-diff and volume identity, the variant validator, the writer and CLI
+    # build example-path guards, the decision rule and 5% gate arithmetic, the
+    # single-record formatting, the offline report deltas/face table/verdicts, the
+    # pre-Docker validation and solve env gate and the open force gate reference)
+    # and 5 prose-only (the V1 61.275825 N verdict, the quadrature sensitivity, the
+    # V1 pole field reading, the pre-solve audit summary and the next lever), so
+    # the pin moves 210/139/71 -> 223/147/76 in the same commit.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 210
-    assert payload["enforced"] == 139
+    assert payload["constraints"] == 223
+    assert payload["enforced"] == 147
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 71
+    assert payload["prose_only"] == 76
     assert payload["dangling"] == []

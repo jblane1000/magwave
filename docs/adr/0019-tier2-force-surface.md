@@ -1169,13 +1169,207 @@ J0, J1, J2, X and Y ran to separate record files and were combined into
 `build/team20-round10/polefield10_all.json` before the analysis; the J3 attempt produced no record
 and is documented above from its timeout log and probe.
 
+## Round 11: the top-yoke slot variant moves the Maxwell force to 61.28 N and is not the cause
+
+Measured 2026-12-26 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5,
+clearance policy unchanged (no `layer_overrides`), with `examples/team20-field-3000at.json`,
+`src/magwave/engines/elmer/force.py`, the geometry, the 4.5 % field gate and the 5 % force gate
+unchanged. Records are in `build/team20-round11/` (gitignored) and were produced by
+`tools/team20_slot_variant.py`: V1 was built to
+`build/team20-round11/team20-field-3000at-slot-v1.json` and solved once into
+`build/team20-round11/slot.json`. Total recorded solve time 161.34 s.
+
+### The audit finding this round tests
+
+An audit after round 10 (literature plus three repo checks, 2026-12-20) found the three
+independent force estimators agree with each other to 10 to 24 % but sit 51 to 75 % above the
+published envelope while the pole field matches:
+
+- Published computed `Fz` at 3000 AT is 50 to 63 N (1993 TEAM comparison about 50 to 63 N;
+  modern codes 52.2 to 55.9 N: AMPERES 52.41, SimCenter 51.6 to 55.4, LS-DYNA about 53.5,
+  EMWorks 54.68, SimScale 55.9 N). No published TEAM 20 force is above about 63 N.
+- Ours: Maxwell stress -81.97 N at (33, 17) and -77.22 N at (9, 5) = +50.7 % and +42.0 %;
+  Elmer nodal force -90.781160 N (+66.9 %); coenergy derivative -95.15 N shipped and -96.98 N
+  resolved (+74.9 % and +78.3 %). Mean pole `Bz` is -1.744 T against -1.75 T (0.32 %).
+- Check 1, force surface clean: on the shipped mesh the Maxwell box
+  `((-0.0145, 0.0145), (-0.0070, 0.0070), (0.0258, 0.1270))` has face contributions z_min
+  -78.5179 N, z_max +0.4562 N, x_min +0.92 N, x_max +1.03 N, y_min -0.54 N, y_max -0.57 N,
+  net -77.221452 N.
+- Check 2, the one concrete open discrepancy: the statement's top-yoke coordinate chain is
+  50 + 27 + 50 = 127 mm, pixel analysis of the Fig. 1 scan put vertical lines at x about
+  +/-13.5 mm, and SimScale's CAD of the same benchmark shows the top yoke split at the centre
+  around the pole. Our case models the top plate as one solid box (x +/-63.5 mm) with the pole
+  bonded flush to its underside at z = 125.0 mm.
+- Check 3, B-H tail clean: `steel-team20` is the 38 statement points with last H = 135 000 A/m
+  and B = 2.30 T, `saturation_B` 2.16 T; `_format_hb_curve_points` appends the join at
+  (2.4 T, 190 986 A/m) and the exact asymptote points (2.5 T, 270 563 A/m) and
+  (4.4 T, 1 782 380 A/m), so for B >= 2.4 T the curve is exactly B = mu0 H + 2.16 T in every
+  estimator.
+
+### V1 geometry, volume check and mesh
+
+V1 replaces the single top-plate box `[-0.0635, 0.0635] x [-0.0125, 0.0125] x [0.125, 0.150]` m
+with two boxes `[-0.0635, -0.0135]` and `[0.0135, 0.0635] x [-0.0125, 0.0125] x [0.125, 0.150]` m:
+a 27 mm central slot through the full 25 mm top-plate thickness, 1 mm air each side of the pole
+at x = +/-12.5 mm, and the pole top exposed at z = 125.0 mm. Every other region, element size,
+current density, average, probe and expected value is identical to the shipped case. The shipped
+example bytes are unchanged and `magwave validate` reports schema valid (`magwave.case/2`).
+
+Volume check: shipped top plate 79 375 mm^3, split boxes 2 x 50 x 25 x 25 = 62 500 mm^3, removed
+16 875 mm^3 = 27 x 25 x 25 mm^3 slot. The shipped clearance policy meshes the 1 mm slot clearance
+without `layer_overrides`: 68 850 hexes, 74 060 nodes, cell size range 0.100 to 145.000 mm and 25
+pole axial cells at 3.864 mm mean. The hex and node totals equal the shipped mesh because the x
+axis keeps the same line count; the 7 mm pole-to-coil interval redistributes as 3 mm, 3 mm and
+1 mm, and each 1 mm slot interval [-0.0135, -0.0125] and [0.0125, 0.0135] m is one cell. Region
+volumes are yoke 266 875 mm^3 against 283 750 mm^3 shipped, pole 24 600 mm^3 and all four coils
+unchanged.
+
+### Measured V1 numbers and baseline comparison
+
+V1 converged in 7 iterations at final relative residual 7.3967018e-06 and wall time 161.34 s on
+Elmer 9.0 with the pinned image digest. One record carries the mesh, field, force and energy
+numbers.
+
+| quantity | shipped baseline | V1 | delta (V1 minus baseline) | relative change (% of baseline magnitude) |
+| --- | ---: | ---: | ---: | ---: |
+| hexes | 68850 | 68850 | +0 | +0.0000% |
+| nodes | 74060 | 74060 | +0 | +0.0000% |
+| pole_axial_cells | 25 | 25 | +0 | +0.0000% |
+| pole_exact_bz (T) | -1.744407 | -1.546032 | +0.198375 | +11.3721% |
+| pole_mean_bz 9x5 (T) | -1.744406 | -1.546018 | +0.198388 | +11.3728% |
+| pole_mean_bz_refined 17x9 (T) | -1.744575 | -1.546117 | +0.198458 | +11.3757% |
+| yoke_mean_bz (T) | n/a | +0.442499 | n/a | n/a |
+| elmer_nodal_force_z (N) | -90.781160 | -48.314830 | +42.466330 | +46.7788% |
+| maxwell_force_z (N) | -77.221452 | -61.275825 | +15.945627 | +20.6492% |
+| U (J) | 4.881562 | 4.985966 | +0.104404 | +2.1387% |
+| W' (J) | 6.250035 | 5.782736 | -0.467299 | -7.4767% |
+| iterations | 7 | 7 | +0 | +0.0000% |
+| final_relative_residual | 4.783e-06 | 7.397e-06 | +2.614e-06 | +54.6457% |
+| wall_time_s | n/a | 161.34 | n/a | n/a |
+
+V1 exact plane reduction `pole_exact_bz` is -1.546032 T (quadrature max relative delta
+2.872e-16 against the 1e-9 bound), declared 9x5 is -1.546018 T, refined 17x9 is -1.546117 T
+(grid relative delta 0.0064 %, exact vs sampled 0.0009 %, exact vs refined 0.0055 %). The yoke
+mean `Bz` is +0.442499 T on the declared 9x9 grid and +0.443759 T on the refined 17x17 grid
+(0.2839 % relative delta). The Elmer nodal force is -48.314830 N and the VTU sum is -48.314835 N.
+Energy totals are `U` 4.985966 J and `W'` 5.782736 J.
+
+The Maxwell stress `pole_force_box` `((-0.0145, 0.0145), (-0.0070, 0.0070), (0.0258, 0.1270))` at
+(9, 5) reads -61.275825 N, with refined (17, 9) -52.050725 N and a quadrature relative delta of
+17.7233 %.
+
+| face | in_steel | Fz (N) | percent of abs(Fz) |
+| --- | --- | ---: | ---: |
+| z_min | False | -63.132816 | -103.03% |
+| z_max | False | +1.759724 | +2.87% |
+| x_min | False | -0.490079 | -0.80% |
+| x_max | False | -0.178904 | -0.29% |
+| y_min | False | +0.383539 | +0.63% |
+| y_max | False | +0.382710 | +0.62% |
+| total | sum | -61.275825 | -100.00% |
+
+All six faces sample air in V1. The z_max face at z = 0.127 m now sits in the slot air above the
+pole top; its x extent +/-14.5 mm includes thin steel strips at 13.5 < |x| < 14.5 mm, but the 9 x
+sample centres all fall inside |x| <= 12.889 mm, so the face reports `in_steel` False.
+
+Gate arithmetic: `|Fz| = 61.275825 N` against 54.4 N is a signed and absolute error of
++6.875825 N (12.64 %), above the 5 % gate band [51.68, 57.12] N, and above the baseline gate
+value 77.2215 N (41.95 %) by a 15.945675 N, 20.6493 % change. The pre-declared rule was stated
+before the solve: "Slot explains it" if `|Fz|` lands inside 52.2 to 55.9 N; "Moves it, not
+enough" if the move toward 54.4 N is at least half the 22.8 N gap (`|Fz| <= 66.0 N`); "Slot is
+not the cause" if the change is less than 5 % of 77.2215 N. Applied to the Maxwell
+`pole_force_box` `|Fz|`, the verdict is "Moves it, not enough". The refined (17, 9) setting
+reads -52.050725 N, 4.32 % from 54.4 N and 0.15 N below the 52.2 N band edge, with a 17.7233 %
+quadrature delta from the (9, 5) value; it is recorded as a sensitivity, the declared (9, 5)
+value carries the verdict, no setting is tuned toward 54.4 N, and no second variant is run.
+The V1 pole field reads 11.6553 % from -1.75 T on `pole_exact_bz` (11.6561 % on 9x5, 11.6505 %
+on 17x9); the field gate is unchanged and the shipped case still passes at +0.3196 %.
+
+- **V1 splits only the top-plate box into the two slot boxes, and the volume identity is pinned.**
+  The builder leaves every other case field identical (single diff path) and computes 79 375 mm^3
+  shipped, 62 500 mm^3 split, and 16 875 mm^3 removed equal to the 27 x 25 x 25 mm^3 slot.
+  -- enforced-by: tests/test_team20_slot_variant.py::test_build_variant_dict_diff_and_volumes
+- **The variant validator rejects the shipped unsplit geometry and malformed yoke boxes.** It
+  checks the yoke role, the exact five boxes, the absent top plate, and the slot volume identity.
+  -- enforced-by: tests/test_team20_slot_variant.py::test_validate_variant_case_and_failures
+- **The writer and CLI build refuse the example path and example directory and leave the shipped
+  example bytes unchanged.**
+  -- enforced-by: tests/test_team20_slot_variant.py::test_write_variant_and_cli_build
+- **The pre-declared decision rule and the 5 % gate arithmetic are implemented and tested at
+  their boundaries.** 52.2, 54.4 and 55.9 N return "Slot explains it"; 51.9, 60.0 and 66.0 N
+  return "Moves it, not enough"; values within 5 % of 77.2215 N return "Slot is not the cause";
+  the remaining gap returns "No pre-declared rule fired".
+  -- enforced-by: tests/test_team20_slot_variant.py::test_decision_verdict_and_gate_arithmetic
+- **One record carries the V1 mesh, field, nodal force, Maxwell force with per-face contributions,
+  and energy totals, and the record block prints them or n/a.** The analyser prints the baseline
+  against V1 table, face table, gate arithmetic and verdict, including missing-field n/a handling.
+  -- enforced-by: tests/test_team20_slot_variant.py::test_format_record_block
+- **The report prints the baseline-versus-V1 deltas, the Maxwell face table, the 5 % gate band and
+  the decision-rule verdict from saved records without Docker.**
+  -- enforced-by: tests/test_team20_slot_variant.py::test_analyse_record_and_verdicts
+- **The runner validates the V1 geometry and refuses the shipped example before Docker, and
+  refuses to solve unless `MAGWAVE_TEAM20_SOLVE=1` is set.**
+  -- enforced-by: tests/test_team20_slot_variant.py::test_run_guards_without_docker
+- **The force gate stays open and the strict `xfail` stays with it.** The 5 % force gate, 54.4 N
+  reference and strict `xfail` are unchanged.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **V1 measures `|Fz| = 61.275825 N`, 12.64 % above 54.4 N, and the pre-declared rule returns
+  "Moves it, not enough".** The change is 15.945675 N (20.6493 % of 77.2215 N), above the 5 %
+  not-cause threshold and above the 52.2 to 55.9 N band, at or below 66.0 N.
+  -- prose-only: measured on the pinned image in the single round-11 solve; records and verdict are reported, not asserted in CI
+- **The V1 Maxwell force is not quadrature-settled.** The refined (17, 9) setting reads
+  -52.050725 N against -61.275825 N at (9, 5), a 17.7233 % relative delta; the declared (9, 5)
+  value carries the rule and no second variant is run.
+  -- prose-only: measured quadrature sensitivity on the same solve, not asserted in CI
+- **The slot weakens the pole field to -1.546032 T, 11.6553 % from -1.75 T, with `yoke_mean_Bz`
+  +0.442499 T.** The field gate is unchanged and the shipped case still passes at +0.3196 %; V1
+  is a study variant and no recorded number is re-baselined.
+  -- prose-only: measured field-gate reading on the V1 variant, reported and not re-baselined in CI
+- **The audit summary behind V1 states the published envelope, the three-estimator spread and the
+  three checks.** Published `Fz` is 50 to 63 N with modern codes 52.2 to 55.9 N and none above
+  about 63 N; Maxwell (33, 17) 81.97 N, Maxwell (9, 5) 77.22 N, nodal 90.78 N and coenergy
+  95.15 N sit 51 to 75 % above the reference while mean pole `Bz` matches to 0.32 %; check 1 face
+  sum -77.221452 N, check 2 top-yoke coordinate chain 50 + 27 + 50 = 127 mm with the Fig. 1 scan
+  ambiguity and the SimScale split CAD, check 3 B-H tail clean.
+  -- prose-only: literature and source audit summary recorded before the solve, not asserted in CI
+- **The next lever is the open-boundary box-truncation measurement over the 0.25 / 0.35 / 0.5 m
+  box family (ADR 0017 and 0018 context), or stopping on the written limit.** No second slot
+  variant, slot width or pole-shift variant is proposed in this round.
+  -- prose-only: proposed next step or written stop, not a constraint the tree can enforce
+
+Measured commands (run from the repository root; the solve is env-gated):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_slot_variant.py build
+env -u PYTHONPATH .venv/bin/python -m magwave.cli validate build/team20-round11/team20-field-3000at-slot-v1.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_slot_variant.py run --tag V1 --case build/team20-round11/team20-field-3000at-slot-v1.json --out build/team20-round11/slot.json --max-iterations 40
+env -u PYTHONPATH .venv/bin/python tools/team20_slot_variant.py report --records build/team20-round11/slot.json
+```
+
 ## Consequences
 
-- The surface now sits in a resolved air layer on all six faces in every ladder rung, and the force
-  still does not converge, so unblocking the force gate is no longer a meshing problem alone. The
-  candidates the round-2 ladder leaves standing are the surface quadrature, the pole's axial
-  resolution, the two remaining one-layer air gaps, and the sensitivity of a saturated operating
-  point to element-wise `H(B)`.
-- `src/magwave/engines/elmer/force.py`, the 5 % bound, and the TEAM 20 geometry are unchanged by
-  this ADR. The mesher gained an opt-in control and the default mesh is byte-identical.
+- Rounds 2 to 11 establish that the TEAM 20 force does not converge in this model family.
+  Resolution ladders over clearance layers, quadrature, pole axial cells, pole x/y element size,
+  pole plus coil z element size and the joint x/y by z factorial all move `pole_exact_bz`,
+  `pole_mean_Bz`, nodal `Fz`, `U` and `W'` non-monotonically (round 6 to 10 spreads; round 9
+  29.53 % on `pole_exact_bz`, round 10 6.30 % over the joint ladder). The shipped mesh's 0.32 %
+  field agreement is a property of that mesh, not a converged value.
+- The three force estimators disagree by 10 to 24 % with each other and sit 51 to 75 % above the
+  54.4 N reference: Maxwell stress 77.2215 N at (9, 5) and 81.972014 N at (33, 17), Elmer nodal
+  force 90.781160 N, coenergy derivative 95.150000 N shipped and 96.975000 N on the
+  resolved-clearance mesh. They share one geometry assumption.
+- Round 11 tested that assumption with the single V1 top-yoke slot variant. The slot moves the
+  Maxwell `pole_force_box` `|Fz|` from 77.2215 N to 61.275825 N, a 15.945675 N and 20.65 % move
+  toward 54.4 N, which is the pre-declared "Moves it, not enough" verdict: not inside the 52.2
+  to 55.9 N published band, above the 5 % gate band, and above the 5 % not-cause threshold. The
+  force is still 12.64 % high at (9, 5) and the refined (17, 9) setting reads 52.050725 N, a
+  17.72 % quadrature delta, so the force stays quadrature-sensitive. The slot weakens the pole
+  field to -1.546032 T, 11.6553 % from -1.75 T. The shipped geometry, both gates, the strict
+  `xfail` and all recorded numbers are unchanged; V1 is a study variant.
+- The next lever is the open-boundary box-truncation measurement over the 0.25 / 0.35 / 0.5 m
+  box family (ADR 0017 and 0018 context), or stopping on the written limit. No second slot
+  variant is proposed in this round. `src/magwave/engines/elmer/force.py`, the mesher default
+  path, the geometry and the 27 benchmarks are unchanged by this ADR; the round-11 tool and the
+  round-2 mesher control are opt-in.
 
