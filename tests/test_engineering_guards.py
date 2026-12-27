@@ -500,11 +500,22 @@ def test_mapper_counts_on_this_tree():
     # and 5 prose-only (the V1 61.275825 N verdict, the quadrature sensitivity, the
     # V1 pole field reading, the pre-solve audit summary and the next lever), so
     # the pin moves 210/139/71 -> 223/147/76 in the same commit.
+    # ADR 0019's round-12 section adds 17 constraints: 10 enforced (the rung
+    # builder outer_box diff, the device window and containment guard, the
+    # near-window mesh identity and pole axial cell guard, the writer and CLI
+    # build example-path guards, the family decision rule, the 5% force-gate
+    # arithmetic, the single-record formatting, the offline analyser tables and
+    # checks, the pre-Docker validation and solve env gate and the open force
+    # gate reference) and 7 prose-only (the shrink-arm spread and live
+    # contributor verdict, the B0 baseline reproduction, the G1/G2 growth-arm
+    # outcome, the field-gate reading, the open force-gate reading, the ADR 0017
+    # open-boundary measurement and ADR 0018 scope note and the closing
+    # hypothesis), so the pin moves 223/147/76 -> 240/157/83 in the same commit.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 223
-    assert payload["enforced"] == 147
+    assert payload["constraints"] == 240
+    assert payload["enforced"] == 157
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 76
+    assert payload["prose_only"] == 83
     assert payload["dangling"] == []

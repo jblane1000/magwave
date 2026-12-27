@@ -1347,29 +1347,284 @@ MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_slot_vari
 env -u PYTHONPATH .venv/bin/python tools/team20_slot_variant.py report --records build/team20-round11/slot.json
 ```
 
+## Round 12: the TEAM 20 box-truncation family is a live contributor at fixed near mesh
+
+Measured 2026-12-26 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5,
+clearance policy unchanged (no `layer_overrides`), with `examples/team20-field-3000at.json`,
+`src/magwave/engines/elmer/force.py`, the device geometry, the 4.5 % field gate and the 5 % force
+gate unchanged. Records are in `build/team20-round12/` (gitignored) and were produced by
+`tools/team20_box_family.py`: five rung cases were built to
+`build/team20-round12/team20-field-3000at-{b0,b1,b2,g1,g2}.json` and solved into
+`build/team20-round12/boxfamily.json`. Total recorded solve time for the four converged rungs is
+1287.41 s.
+
+### The family, the guards and the mesh
+
+The family copies the shipped case and replaces only `assembly.outer_box` with
+`[[-h, h], [-h, h], [-h, h]]` where `h = 0.25 * s` m: B0 `s = 1.0`, `h = 0.250 m` (shipped
+baseline); B1 `s = 0.8`, `h = 0.200 m` and B2 `s = 0.64`, `h = 0.160 m` (shrink arm); G1
+`s = 1.2`, `h = 0.300 m` and G2 `s = 1.6`, `h = 0.400 m` (growth arm). Every other key is
+identical: device boxes, materials, current densities, element sizes, averages, probes,
+tolerance and `expected`.
+
+Each rung passed three pre-solve guards. The device diff guard found no structural difference
+from the shipped JSON for B0 and only the path `("assembly", "outer_box")` for every other rung.
+The strict containment guard found every device box strictly inside the outer box, with the
+minimum margin 0.100 m at B0, 0.050 m at B1, 0.010 m at B2 (the top yoke at `z = 0.150 m`
+against the B2 wall at `z = 0.160 m`), 0.150 m at G1 and 0.250 m at G2. The near-mesh guard
+required the graded mesher's grid lines inside the device window
+`((-0.0635, 0.0635), (-0.0375, 0.0375), (0.0, 0.150))` m to match the shipped case line for line
+and the pole axial cell count to stay 25; every rung passed, with 25 pole axial cells at
+3.864 mm mean.
+
+| rung | s | h (m) | arm | hexes | nodes | cell range (mm) | axis line counts (x, y, z) |
+| --- | ---: | ---: | --- | ---: | ---: | --- | --- |
+| B0 | 1.0 | 0.250 | baseline | 68 850 | 74 060 | 0.100-145.000 | 46, 35, 46 |
+| B1 | 0.8 | 0.200 | shrink | 63 360 | 68 310 | 0.100-95.000 | 46, 33, 45 |
+| B2 | 0.64 | 0.160 | shrink | 59 168 | 63 888 | 0.100-60.000 | 44, 33, 44 |
+| G1 | 1.2 | 0.300 | growth | 71 910 | 77 280 | 0.100-131.500 | 46, 35, 48 |
+| G2 | 1.6 | 0.400 | growth | 79 524 | 85 248 | 0.100-175.000 | 48, 37, 48 |
+
+### Family table, face contributions and gate arithmetic
+
+Four rungs converged inside the 40-iteration cap and produced records (B0, B1, B2, G1); G2 did
+not converge and produced no record, with its measured ceiling reported under the growth arm
+below.
+
+| tag | pole_axial_cells | iterations | final residual | wall (s) | pole_exact_bz (T) | pole_mean_bz 9x5 (T) | pole_mean_bz_refined 17x9 (T) | yoke_mean_bz (T) | elmer_nodal_force_z (N) | maxwell_force_z (N) | maxwell_force_refined_z (N) | maxwell quad rel delta | U (J) | W' (J) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| B0 | 25 | 7 | 4.783e-06 | 161.35 | -1.744407 | -1.744406 | -1.744575 | +0.376457 | -90.781160 | -77.221452 | -74.944612 | 3.0380% | 4.881562 | 6.250035 |
+| B1 | 25 | 7 | 7.851e-06 | 151.05 | -1.435968 | -1.435956 | -1.436103 | +0.286162 | -67.220120 | -59.802762 | -57.932211 | 3.2289% | 3.149406 | 3.628742 |
+| B2 | 25 | 26 | 8.444e-06 | 480.49 | -1.752891 | -1.752891 | -1.753060 | +0.213114 | -93.654270 | -79.354737 | -77.055109 | 2.9844% | 3.674283 | 4.665161 |
+| G1 | 25 | 18 | 6.275e-06 | 494.52 | -1.733201 | -1.733199 | -1.733368 | +0.289386 | -85.845780 | -73.341392 | -71.077088 | 3.1857% | 6.426543 | 8.154783 |
+
+The Maxwell `pole_force_box` `((-0.0145, 0.0145), (-0.0070, 0.0070), (0.0258, 0.1270))` per-face
+contributions at (9, 5) in newtons:
+
+| face | B0 | B1 | B2 | G1 |
+| --- | ---: | ---: | ---: | ---: |
+| z_min | -78.517859 | -59.458220 | -80.623052 | -74.759178 |
+| z_max | +0.456198 | +0.033969 | +0.494069 | +0.428493 |
+| x_min | +0.924483 | -0.040021 | +0.944644 | +0.916224 |
+| x_max | +1.026052 | +0.284583 | +1.031643 | +1.079770 |
+| y_min | -0.543302 | -0.311331 | -0.580582 | -0.493504 |
+| y_max | -0.567023 | -0.311742 | -0.621459 | -0.513197 |
+| total | -77.221452 | -59.802762 | -79.354737 | -73.341392 |
+
+The z_max face samples steel (`in_steel = True`) on all four rungs; the other five faces sample
+air on all four rungs. The gate arithmetic against 54.4 N with the 5 % band [51.68, 57.12] N:
+
+| tag | abs(Fz) (N) | signed error vs 54.4 N | within 5% gate |
+| --- | ---: | ---: | --- |
+| B0 | 77.221452 | +41.95% | False |
+| B1 | 59.802762 | +9.93% | False |
+| B2 | 79.354737 | +45.87% | False |
+| G1 | 73.341392 | +34.82% | False |
+
+### B0 reproduction check
+
+B0 is an independent solve of the shipped case through the new tool and reproduces the recorded
+shipped baseline: 68 850 hexes, 74 060 nodes, 25 pole axial cells, 7 iterations at final relative
+residual 4.783e-06 (4.7833146e-06), `pole_exact_bz` -1.744407 T, declared 9x5 -1.744406 T,
+refined 17x9 -1.744575 T, Elmer nodal `Fz` -90.781160 N, `U` 4.881562 J, `W'` 6.250035 J and
+Maxwell gate value -77.2214517 N (-77.2215 N, 41.95 %). The recorded audit faces are quoted to
+mixed precision: z_min -78.5179 N and z_max +0.4562 N to four decimals measure -78.517859 N and
++0.456198 N, and the four side faces quoted to two decimals measure x_min +0.924483 N, x_max
++1.026052 N, y_min -0.543302 N and y_max -0.567023 N. The tool's B0 reproduction check passes on
+every checked quantity and reports zero mismatches. The first pass of the tool compared all six
+faces at a uniform 1e-3 N tolerance and flagged the four side faces, which are recorded to two
+decimals; the comparator now uses the recorded precision (1e-4 N on the four-decimal z faces and
+1e-2 N on the two-decimal side faces) and the recorded baseline numbers are unchanged. B0 also
+records the previously unrecorded `yoke_mean_Bz` +0.376457 T (refined 17x17 +0.377508 T,
+0.2783 % grid delta).
+
+### Spread arithmetic and the pre-declared verdict
+
+The decision rule was declared before the runs. Over B0, B1 and B2 on the Maxwell
+`pole_force_box`, the force spread is `(max - min) / abs(Fz(B0))`: values -77.221452, -59.802762
+and -79.354737 N, max -59.802762 N, min -79.354737 N, spread 19.551975 N, denominator
+77.221452 N, spread 25.3194 %. On `pole_exact_bz`, values -1.744407, -1.435968 and -1.752891 T,
+max -1.435968 T, min -1.752891 T, spread 0.316923 T, denominator 1.744407 T, spread 18.1680 %.
+The rule states force spread below 2 % and field spread below 0.5 % rules truncation out as the
+common-mode cause, 2 to 5 % is partial, and 5 % or more makes truncation a live contributor.
+The measured force spread is 25.3194 %, above the 5 % threshold, and the field spread is
+18.1680 %, so the verdict is **Truncation is a live contributor**. The shrink-arm sequence is
+also non-monotone: the 0.4 m box (B1) drops the force to 59.802762 N and the pole field to
+-1.435968 T, while the smaller 0.32 m box (B2) returns to 79.354737 N and -1.752891 T.
+
+### Growth arm
+
+G1 (`h = 0.300 m`, 71 910 hexes, 77 280 nodes) solved in 18 iterations at residual 6.275e-06 and
+wall 494.52 s. Its Maxwell force is -73.341392 N, a 3.880060 N decrease in magnitude against B0
+(77.221452 to 73.341392 N), so a larger box moves the force toward 54.4 N but leaves it 34.82 %
+high; `pole_exact_bz` reads -1.733201 T against -1.744407 T at B0 (+0.011206 T, 0.96 % from
+-1.75 T). G2 (`h = 0.400 m`, 79 524 hexes, 85 248 nodes) did not converge: at the 40-iteration
+cap Elmer exited with code 1 (about 1160 s wall) and at the 120-iteration retry it again exited
+with code 1 (about 3493 s wall), with the stderr tail `STOP 1 ERROR:: ComputeChange: Nonlinear
+iteration did not converge to tolerance` and relative change oscillating around 3.7e-05 to
+5.8e-05 rather than reaching 1e-5. The growth arm stops at G2: the measured growth ceiling is a
+nonlinear convergence ceiling at 79 524 hexes on the pinned image, not a segfault. The pinned
+image, solver settings, tolerance and mesh policy were not changed.
+
+### What this settles and what it does not
+
+**Truncation is a live contributor to the shared-model offset, and the 0.5 m box is not an open
+boundary.** Varying only the outer box half-extent at fixed near mesh moves the Maxwell
+`pole_force_box` force by 25.3194 % and `pole_exact_bz` by 18.1680 % over the shrink arm. Every
+rung still sits 9.93 % to 45.87 % above 54.4 N, so truncation is not the whole offset and the
+force gate stays open.
+
+**This is the TEAM 20 open-boundary measurement ADR 0017 said must exist, and it does not
+transfer the sphere deferral.** ADR 0017 deferred the asymptotic boundary condition on
+single-sphere 10R evidence and stated that the deferral does not transfer to TEAM 20, which
+must be judged by its own measurement; round 12 supplies that measurement and finds the box
+dependence too large to ignore. It does not test or justify a Robin or asymptotic BC, and it
+leaves ADR 0018's pinned text untouched. ADR 0018's known-limit line cites the B3a segfault
+ceiling at the coarse 22 680-hex mesh; on the shipped 68 850-hex mesh the growth direction now
+solves G1 at 71 910 hexes and fails G2 at 79 524 hexes by nonlinear non-convergence at 40 and
+120 iterations.
+
+**The field-gate reading is recorded, not re-baselined.** `pole_exact_bz` reads -1.744407 T
+(0.32 % from -1.75 T) at B0, -1.435968 T (17.94 %) at B1, -1.752891 T (0.17 %) at B2 and
+-1.733201 T (0.96 %) at G1; `yoke_mean_Bz` reads +0.376457 T, +0.286162 T, +0.213114 T and
++0.289386 T at B0, B1, B2 and G1 respectively. The sequence is non-monotone, so the shipped
+0.32 % field agreement is a property of that box and mesh, not a converged value. The -1.75 T
+reference, 4.5 % field tolerance and all round 2 to 11 numbers are unchanged.
+
+**Hypothesis, recorded here only.** The non-monotone box response and the remaining 9.9 % to
+45.9 % force offset are consistent with boundary truncation as one common-mode contributor,
+but the measured box-size spread alone does not close the gap to 54.4 N. A converged open
+boundary or an asymptotic boundary condition remains the next lever; no solver retune, image
+change, mesh policy change, grid change or further solve is proposed in this round.
+
+- **The rung builder changes only `assembly.outer_box` and enforces strict containment at every
+  rung.** B0 has no structural difference from the shipped JSON and every other rung differs only
+  at `("assembly", "outer_box")`; the five rung boxes are `h = 0.25 * s` m for s = 1.0, 0.8,
+  0.64, 1.2 and 1.6.
+  -- enforced-by: tests/test_team20_box_family.py::test_build_case_dict_and_build_case_all_rungs
+- **The device window and strict containment guard are pinned on the shipped geometry.** The
+  window is `((-0.0635, 0.0635), (-0.0375, 0.0375), (0.0, 0.15))` m, all five rungs are strictly
+  contained with the B2 margin 0.010 m, and a box touching or clipping the wall fails.
+  -- enforced-by: tests/test_team20_box_family.py::test_device_window_and_containment
+- **The near-window mesh identity guard and the 25 pole axial cell check pass on every rung.** The
+  mesher's grid lines inside the device window match the shipped case line for line on all five
+  rungs, the pole axial cell count stays 25, and a tampered window line or changed cell count
+  raises.
+  -- enforced-by: tests/test_team20_box_family.py::test_mesh_identity_guard_and_near_window_helpers
+- **The writer and CLI build refuse the example path and example directory and leave the shipped
+  example bytes unchanged.**
+  -- enforced-by: tests/test_team20_box_family.py::test_write_rung_and_cli_build
+- **The pre-declared family decision rule is implemented and tested at its boundaries.** Force
+  spread below 2 % with field spread below 0.5 % returns ruled out; 2 % to 5 % returns Partial;
+  5 % or more returns live contributor; force below 2 % with field 0.5 % or more returns no rule.
+  -- enforced-by: tests/test_team20_box_family.py::test_spread_arithmetic_and_family_verdict
+- **The 5 % force-gate arithmetic is implemented and tested at 54.4 N and 77.2215 N.**
+  -- enforced-by: tests/test_team20_box_family.py::test_gate_arithmetic
+- **One record carries the rung mesh, field, nodal force, Maxwell force with per-face
+  contributions and energy totals, and the record block prints them or n/a.**
+  -- enforced-by: tests/test_team20_box_family.py::test_format_record_block
+- **The analyser prints the family table, gate table, face table, B0 reproduction check, spread
+  arithmetic, verdict and growth direction from saved records without Docker, including
+  missing-field n/a handling.**
+  -- enforced-by: tests/test_team20_box_family.py::test_analyse_family_sections_and_missing_optional_fields
+- **The runner validates the rung geometry, diff guard, containment and near-mesh guard before
+  Docker and refuses to solve unless `MAGWAVE_TEAM20_SOLVE=1` is set.**
+  -- enforced-by: tests/test_team20_box_family.py::test_run_guards_without_docker
+- **The force gate stays open and the strict `xfail` stays with it.** The 5 % force gate, 54.4 N
+  reference and strict `xfail` are unchanged.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **Round 12 measures the shrink-arm spread at 25.3194 % force and 18.1680 % field and returns
+  "Truncation is a live contributor".** B0, B1 and B2 read -77.221452, -59.802762 and -79.354737 N
+  on the Maxwell `pole_force_box` and -1.744407, -1.435968 and -1.752891 T on `pole_exact_bz`;
+  the sequence is non-monotone and the B1 and B2 pole fields sit 17.94 % and 0.17 % from -1.75 T.
+  -- prose-only: measured on the pinned image in the round-12 solves; records and verdict are reported, not asserted in CI
+- **B0 reproduces the recorded shipped baseline on every checked quantity.** 68 850 hexes,
+  74 060 nodes, 25 pole axial cells, 7 iterations at residual 4.783e-06, `pole_exact_bz`
+  -1.744407 T, 9x5 -1.744406 T, 17x9 -1.744575 T, nodal `Fz` -90.781160 N, `U` 4.881562 J, `W'`
+  6.250035 J and Maxwell -77.2214517 N; the side faces are recorded to two decimals and the
+  comparator uses the recorded precision without changing the baseline numbers.
+  -- prose-only: measured B0 reproduction check on the pinned image, reported and not asserted in CI
+- **G1 solves and moves the force toward 54.4 N while G2 hits a nonlinear convergence ceiling.**
+  G1 reads -73.341392 N (3.880060 N smaller in magnitude than B0, closes) and -1.733201 T;
+  G2 at 79 524 hexes and 85 248 nodes exits with code 1 at both the 40- and 120-iteration caps
+  with relative change oscillating around 3.7e-05 to 5.8e-05.
+  -- prose-only: measured growth-arm outcome on the pinned image, not asserted in CI
+- **The field-gate reading is recorded across the family and the gate is unchanged.** Signed
+  error of `pole_exact_bz` vs -1.75 T reads +0.32 % (B0), +17.94 % (B1), -0.17 % (B2) and
+  +0.96 % (G1); no round 2 to 11 number is re-baselined.
+  -- prose-only: measured field-gate reading across round 12, reported and not re-baselined in CI
+- **The force gate is unchanged and no rung enters the 5 % band.** abs(Fz) reads 77.221452,
+  59.802762, 79.354737 and 73.341392 N, 41.95 %, 9.93 %, 45.87 % and 34.82 % above 54.4 N; the
+  strict `xfail` stays.
+  -- prose-only: measured force-gate reading across round 12, reported and not asserted in CI
+- **Round 12 is the TEAM 20 open-boundary measurement ADR 0017's deferral required, and ADR 0018
+  is not edited.** ADR 0017 stated the sphere deferral does not transfer to TEAM 20; round 12
+  measures the TEAM 20 box-size dependence and records it, without testing or justifying an
+  asymptotic BC, and cites ADR 0018's coarse-mesh segfault ceiling in place of editing its
+  pinned text.
+  -- prose-only: cross-ADR reference and scope statement, not a constraint the tree can enforce
+- **No solver retune, image change, mesh policy change or further solve is proposed; the
+  hypothesis lives in this ADR.** Truncation is recorded as one common-mode contributor, not the
+  whole offset, and the next lever is a converged open boundary or asymptotic BC.
+  -- prose-only: closing disposition and hypothesis, not a constraint the tree can enforce
+
+Round-12 commands (each run from the repository root; the solves are env-gated):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py build --tag B0
+env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py build --tag B1
+env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py build --tag B2
+env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py build --tag G1
+env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py build --tag G2
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py run --tag B0 --case build/team20-round12/team20-field-3000at-b0.json --out build/team20-round12/boxfamily.json --max-iterations 40
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py run --tag B1 --case build/team20-round12/team20-field-3000at-b1.json --out build/team20-round12/boxfamily.json --max-iterations 40
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py run --tag B2 --case build/team20-round12/team20-field-3000at-b2.json --out build/team20-round12/boxfamily.json --max-iterations 40
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py run --tag G1 --case build/team20-round12/team20-field-3000at-g1.json --out build/team20-round12/boxfamily.json --max-iterations 40
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py run --tag G2 --case build/team20-round12/team20-field-3000at-g2.json --out build/team20-round12/boxfamily.json --max-iterations 40
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py run --tag G2 --case build/team20-round12/team20-field-3000at-g2.json --out build/team20-round12/boxfamily.json --max-iterations 120
+env -u PYTHONPATH .venv/bin/python tools/team20_box_family.py analyse --records build/team20-round12/boxfamily.json
+```
+
+G2 produced no record on either attempt; the record file holds B0, B1, B2 and G1. The solves use
+3000 AT, tolerance 1e-5, the 40-iteration cap except the documented G2 120-iteration retry, and
+the unchanged pinned image.
+
 ## Consequences
 
-- Rounds 2 to 11 establish that the TEAM 20 force does not converge in this model family.
+- Rounds 2 to 12 establish that the TEAM 20 force does not converge in this model family.
   Resolution ladders over clearance layers, quadrature, pole axial cells, pole x/y element size,
   pole plus coil z element size and the joint x/y by z factorial all move `pole_exact_bz`,
   `pole_mean_Bz`, nodal `Fz`, `U` and `W'` non-monotonically (round 6 to 10 spreads; round 9
-  29.53 % on `pole_exact_bz`, round 10 6.30 % over the joint ladder). The shipped mesh's 0.32 %
-  field agreement is a property of that mesh, not a converged value.
+  29.53 % on `pole_exact_bz`, round 10 6.30 % over the joint ladder), and round 12 measures the
+  outer box half-extent moving the Maxwell force by 25.3194 % and `pole_exact_bz` by 18.1680 %
+  over the shrink arm. The shipped mesh's 0.32 % field agreement is a property of that box and
+  mesh, not a converged value.
 - The three force estimators disagree by 10 to 24 % with each other and sit 51 to 75 % above the
   54.4 N reference: Maxwell stress 77.2215 N at (9, 5) and 81.972014 N at (33, 17), Elmer nodal
   force 90.781160 N, coenergy derivative 95.150000 N shipped and 96.975000 N on the
-  resolved-clearance mesh. They share one geometry assumption.
-- Round 11 tested that assumption with the single V1 top-yoke slot variant. The slot moves the
-  Maxwell `pole_force_box` `|Fz|` from 77.2215 N to 61.275825 N, a 15.945675 N and 20.65 % move
-  toward 54.4 N, which is the pre-declared "Moves it, not enough" verdict: not inside the 52.2
-  to 55.9 N published band, above the 5 % gate band, and above the 5 % not-cause threshold. The
-  force is still 12.64 % high at (9, 5) and the refined (17, 9) setting reads 52.050725 N, a
-  17.72 % quadrature delta, so the force stays quadrature-sensitive. The slot weakens the pole
-  field to -1.546032 T, 11.6553 % from -1.75 T. The shipped geometry, both gates, the strict
-  `xfail` and all recorded numbers are unchanged; V1 is a study variant.
-- The next lever is the open-boundary box-truncation measurement over the 0.25 / 0.35 / 0.5 m
-  box family (ADR 0017 and 0018 context), or stopping on the written limit. No second slot
-  variant is proposed in this round. `src/magwave/engines/elmer/force.py`, the mesher default
-  path, the geometry and the 27 benchmarks are unchanged by this ADR; the round-11 tool and the
-  round-2 mesher control are opt-in.
+  resolved-clearance mesh. They share one geometry and boundary assumption.
+- Round 11 tested the geometry assumption with the single V1 top-yoke slot variant. The slot
+  moves the Maxwell `pole_force_box` `abs(Fz)` from 77.2215 N to 61.275825 N, a 15.945675 N and
+  20.65 % move toward 54.4 N, which is the pre-declared "Moves it, not enough" verdict: not
+  inside the 52.2 to 55.9 N published band, above the 5 % gate band, and above the 5 %
+  not-cause threshold. The force is still 12.64 % high at (9, 5) and the refined (17, 9) setting
+  reads 52.050725 N, a 17.72 % quadrature delta, so the force stays quadrature-sensitive. The
+  slot weakens the pole field to -1.546032 T, 11.6553 % from -1.75 T.
+- Round 12 tested the last shared assumption with the box-truncation family at fixed near mesh.
+  The shrink arm (B0, B1, B2) gives a force spread of 25.3194 % and a pole-field spread of
+  18.1680 %, so the pre-declared verdict is "Truncation is a live contributor"; the sequence is
+  non-monotone, with B1 at 59.802762 N and -1.435968 T and B2 at 79.354737 N and -1.752891 T.
+  The growth rung G1 solves at 71 910 hexes and moves the force to 73.341392 N (3.880060 N
+  toward 54.4 N) and the field to -1.733201 T; G2 at 79 524 hexes fails nonlinear convergence at
+  both the 40- and 120-iteration caps with exit code 1. Every converged rung remains 9.93 % to
+  45.87 % above 54.4 N, so truncation is one common-mode contributor and not the whole offset.
+  Round 12 is the TEAM 20 open-boundary measurement ADR 0017's deferral required; it does not
+  test or justify an asymptotic BC, and ADR 0018's pinned text is untouched.
+- The force gate stays open and the strict `xfail` stays with it. The shipped geometry, both
+  gates, the strict `xfail` and all recorded numbers are unchanged. A converged open boundary or
+  an asymptotic boundary condition remains the next lever, or stopping on the written limit.
+  `src/magwave/engines/elmer/force.py`, the mesher default path, the geometry and the 27
+  benchmarks are unchanged by this ADR; the round-11 and round-12 tools and the round-2 mesher
+  control are opt-in.
 
