@@ -1856,6 +1856,332 @@ env -u PYTHONPATH .venv/bin/python tools/team20_open_boundary.py analyse --recor
 
 All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5 and the 40-iteration cap.
 
+## Round 14: the coil current model: divergence-free current restores symmetry and removes the gauge sensitivity, the force lands at 82.6 N
+
+Measured 2026-12-27 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5,
+40-iteration cap, clearance policy unchanged, with `examples/team20-field-3000at.json`,
+`src/magwave/engines/elmer/force.py`, the device geometry, the shipped Dirichlet outer boundary,
+the 4.5 % field gate and the 5 % force gate unchanged. Records, run logs and the Stage 0 probe log
+are in `build/team20-round14/` (gitignored) and were produced by `tools/team20_coil_current.py`.
+ADR 0017 defines the magnetised sphere measurement and ADR 0018 the TEAM 20 assembly path; neither
+pinned text is edited. `docs/ROADMAP.md` is left for a later docs PR.
+
+### Stage 0: the pinned image probe
+
+The shipped coil current is four piecewise-constant boxes with J0 = 1 725 327.812284334 A/m^2.
+Each box has zero net outward flux, but there are 8 normal-flux jump sheets of 3000.0 A each:
+4 internal arm-junction faces at y = +/-0.0195 m (0.018 m wide) and 4 outer corner faces at
+x = +/-0.0375 m (0.018 m wide). The signed sum is zero and the total absolute face-normal jump is
+24 000.0 A. The per-arm mid-arm cross-section integral of the shipped J is 3000.00 A on every arm
+(top +3000.0, bottom -3000.0, right -3000.0, left +3000.0; planes x = +0.0013888889 m and
+y = 0.0 m, the interior grid faces nearest the axis); the arm-cut value is exactly 3000 AT and the
+failure is loop closure at the corners. On the shipped B0 tensor grid (45 x 34 x 45 cells = 68 850
+hexes, 46 x 35 x 46 = 74 060 nodes) the cell-face-flux divergence of the shipped J has maximum
+abs(div J) 862 663 906.1421664 A/m^3, volume-weighted L1 source sum |div J| V = 21 600.0 A,
+signed net 1.14e-13 A, maximum |div J| V per cell 12.0 A and face-jump L1 24 000.0 A. Coil volume
+is 3.964464e-4 m^3 over 9 750 cells.
+
+Mechanism (a), `Fix Input Current Density = Logical true` in `WhitneyAVSolver`
+(`SOLVER.KEYWORDS` line 1108): the toggle runs in both gauges on the shipped B0 mesh. Elmer logs
+`JfixPotentialSolver: Computing fixing potential for given current density`, `JfixBCs: Maximum
+source term on boundaries: 0.000E+00`, `WARNING:: JfixPotentialSolver: No Dirichlet conditions used
+to define Jfix level!`, `JfixPotentialSolver: Solving for Jfix`, `JfixPotentialSolver: Norm for Jfix
+computation: 3.950E+07` and `WhitneyAVSolver: Adding the fixing potential to the r.h.s. of AV
+equation`. The Jfix potential is solved once per run and saved as PointData `jfix`; the corrected
+source current is `J_fixed = J_input - grad(jfix)`. The nonlinear loop does NOT reach 1e-5 within
+the 40-iteration cap in either gauge and both runs exit 1 with no VTU:
+tree gauge last logged `ComputeChange: NS (ITER=39) (NRM,RELC): ( 0.55068901E-05 0.97328931E-02 )
+:: mgdyn`, iterations 13 to 39 RELC range 6.4537e-3 to 2.2627e-2 (wall 1121.6 s); Lagrange gauge
+last logged `ComputeChange: NS (ITER=39) (NRM,RELC): ( 0.43332883E-04 0.78657943E-04 ) :: mgdyn`,
+iterations 13 to 39 RELC range 6.6041e-05 to 8.2910e-05, with iteration 8 RELC 7.5211452e-05
+reproducing round 13's 7.52e-5 (wall 3548.8 s). Both gauges sit in flat oscillating bands at the
+cap, so no 120-iteration diagnostic was run; the ceiling at tolerance 1e-5 is recorded and
+mechanism (a) is not used for Stage 1. A coarse 19 x 19 x 22 linear coil-only probe reconstructed
+`J_fixed` with a mid-arm cut of 2947.13 A (-1.77 %) and L1 source 13 417.6 A against 20 000.0 A
+shipped on the same coarse grid, with `J_fixed` nonzero in all cells because the correction spreads
+into air; that probe is context only.
+
+Mechanism (b), `CoilSolver` (`CoilSolver.so`; `SOLVER.KEYWORDS` has `coil closed` line 1671,
+`coil normal` 1680, `desired coil current` 1630, `calculate coil current` 1792, `use elemental
+coilcurrent` 1912): the four coil boxes are merged into one closed coil body `coil` with the same
+four boxes, element_size [0.004, 0.004, 0.004], volume 3.964464e-4 m^3 and 9 750 cells; the tensor
+grid is unchanged (B0 68 850 hexes / 74 060 nodes; B2 59 168 / 63 888). The exact Solver 4 block is:
+
+```
+Solver 4
+  Exec Solver = Before Simulation
+  Equation = "coil"
+  Procedure = "CoilSolver" "CoilSolver"
+  Desired Coil Current = Real 3000.0
+  Coil Closed = Logical True
+  Coil Normal(3) = Real 0.0 0.0 1.0
+  Normalize Coil Current = Logical False
+  Calculate Coil Current = Logical True
+  Calculate Elemental Fields = Logical True
+  Fix Input Current Density = Logical False
+  Use Unity Conductivity = Logical True
+  Linear System Solver = direct
+  Linear System Direct Method = mumps
+End
+```
+
+The coil body uses `Equation = 2` (Active Solvers(4) = 1 2 3 4); its Body Force line and block are
+removed; Solver 1 keeps `Fix Input Current Density = Logical false` and gains `Use Elemental
+CoilCurrent = Logical True`. `Coil Normal(3)` needs the dimension suffix (plain `Coil Normal =
+Real 0.0 0.0 1.0` is rejected with "Mismatch of declared and given dimension"); omitting it makes
+CoilSolver fit the axis by maximum inertia and pick a horizontal axis for this square annulus.
+`Normalize Coil Current = Logical True` rescales |J| to the volume average and lands the mid-arm
+cut at 2742.9 A, so it is False; `Use Unity Conductivity = Logical True` is required because
+Material 1 has Electric Conductivity 0.0 (otherwise MUMPS fails with INFO(1) = -9 and "CoilSolver:
+Crappy potentials, cannot continue!"); `Calculate Elemental Fields = Logical True` is required or
+WhitneyAVSolver stops with "Elemental current requested but not found:CoilCurrent e". On the shipped
+B0 mesh the solver logs `CoilSolver: Assuming that all coils are closed!`, `CoilSolver: Coil
+volume:  3.9645E-04`, `CoilSolver: Choosing narrow fixing nodes for set: 1`, `... set: 2`,
+`CoilSolver: Set1 : 156 +nodes and 156 -nodes`, `CoilSolver: Set2 : 156 +nodes and 156 -nodes`,
+`CoilSolver: Computing the dummy potential field`, `CoilSolver: Discrepancy of start and end coil
+currents:   7.1873E-13`, `CoilSolver: Initial coil current for coil 1:  9.0534E-03`, `CoilSolver:
+Coil potential multiplier:  3.3137E+05`, `CoilSolver: Computing current densities`, `CoilSolver:
+Minimum current components:  -3.5167E+06 -2.9996E+06 -1.1337E-07`, `CoilSolver: Maximum current
+components:   3.5167E+06  2.9996E+06  1.1547E-07`, `CoilSolver: All done`, `WhitneyAVSolver: Using
+precomputed field for current density: CoilCurrent e`, and converges in 8 nonlinear iterations to
+`ComputeChange: NS (ITER=8) (NRM,RELC): ( 0.51208481E-05 0.83644962E-05 ) :: mgdyn` (final RELC
+8.3644962e-06, wall 195.9 s in the tool record). This CoilSolver variant is the Stage 1 mechanism.
+
+Proof of the fixed current on the shipped B0 mesh (VTU CellData `coilcurrent e`, 9 750 nonzero
+cells): the cell-face-flux divergence has maximum 243 572 171.85683763 A/m^3, volume-weighted L1
+source sum 6 409.049588695969 A, signed net 3.375e-14 A, maximum cell flux 7.905768125260474 A and
+face-jump L1 37 727.11104466046 A; the coil-air interface has sum |J . n| A = 5 263.8959 A and
+signed net outward flux 1.675e-11 A. The mid-arm cut currents are top +3000.0000000005243 A,
+bottom -3000.000000000603 A, right -3000.00000000044 A and left +3000.0000000003924 A, loop
+current 3000.00000000049 A (plane nets -7.8e-11 and -4.8e-11 A), so the 3000.00 AT loop current is
+exact to 1e-12 relative and no excitation rescaling was applied. The CoilSolver current is
+`J = -grad(phi)` of a nodal potential with natural zero-normal-flux boundary conditions: it is
+divergence-free in the finite-element weak sense with zero net current through the coil boundary,
+and the cell-face-flux divergence is zero only to mesh resolution (the residual above, L1 6 409 A
+against 21 600 A shipped), not to round-off. The 8 x 3000 A jump sheets of the shipped J are gone
+and the source L1 drops by a factor 3.37.
+
+### Stage 1: divergence-free current on the shipped B0 mesh
+
+Both gauges use the shipped Dirichlet outer wall, `Use Piola Transform = Logical False` and the
+CoilSolver current. Per-face Maxwell `pole_force_box` values are in newtons.
+
+| tag | gauge | nl iters | residual | wall (s) | Fz 9x5 (N) | Fz 17x9 (N) | pole_exact_bz (T) | pole 9x5 (T) | pole 17x9 (T) | yoke_mean_Bz (T) | nodal Fz (N) | U (J) | W' (J) | m_x (A m^2) | m_y (A m^2) | m_z (A m^2) | sym mean (T) | sym max (T) | paired nodes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| B0 | tree | 8 | 8.364e-06 | 195.9 | -82.626307 | -80.138520 | -1.768218 | -1.768216 | -1.768388 | +0.397404 | -97.352400 | 0.475745 | 1.146884 | +0.002564 | +0.001914 | -3.095805 | 6.837264e-04 | 8.555051e-02 | 74 060 |
+| B0 | lagrange | 7 | 3.783e-06 | 596.6 | -82.417779 | -79.954910 | -1.768113 | -1.768112 | -1.768283 | +0.397382 | -97.086500 | 0.475263 | 1.147218 | +2.2e-13 | +1.7e-15 | -3.095339 | 1.274903e-14 | 3.106126e-12 | 74 060 |
+
+Maxwell `pole_force_box` per-face contributions at B0 (newtons):
+
+| face | tree | lagrange |
+| --- | ---: | ---: |
+| z_min | -84.067825 | -83.846796 |
+| z_max | +0.432992 | +0.434817 |
+| x_min | +1.030027 | +1.026720 |
+| x_max | +1.030070 | +1.026720 |
+| y_min | -0.523899 | -0.529619 |
+| y_max | -0.527672 | -0.529619 |
+| total | -82.626307 | -82.417779 |
+
+The symmetry diagnostic pairs all nodes under 180-degree rotation about z with the mirror map
+(i, j, k) -> (nx-i, ny-j, k) and `residual = abs(Bx + Bx_mirrored)`. On the B0 tree solution the
+mean over all 74 060 paired nodes is 6.837264e-04 T, the maximum 0.0855505 T; the round-13-style
+|x| >= 5 mm subset has 67 620 nodes with mean 6.646069e-04 T. The Lagrange solution is symmetric to
+1.27e-14 T mean and 3.106e-12 T maximum. Against the round-13 tree baseline mean 0.045196 T (max
+2.6367 T, 67 620 nodes) the paired mean falls by a factor 68 and the maximum by 31. The tool
+reproduces the baseline maximum 2.636736 T and the 67 620-node count on the shipped B0 baseline
+with mean 0.041907 T (all nodes 0.042154 T); the round-13 mean is not re-baselined and the
+threshold comparison is unchanged. Steel-node mean B falls from the round-13 baseline
+(0.104336, -0.000376, -0.108175) T to (1.145e-05, 3.896e-05, -0.081456) T at tree (9 930 steel
+nodes) and (1.607e-15, -1.469e-15, -0.081449) T at Lagrange. The solution's own moment has m_x
++0.002564 A m^2 at tree (round-13 baseline +28.0266) and 2.2e-13 A m^2 at Lagrange, with m_coil
+(0, 0, -9.747) A m^2 and m_steel (0.0025638, 0.0019140, 6.651195) A m^2 at tree and (2.2e-13,
+1.7e-15, 6.651661) A m^2 at Lagrange (steel volume 3.08350e-4 m^3, 7 472 cells, quadrature
+relative delta <= 3.0e-14). The quadrature delta on the Maxwell force is 3.10 % at tree and
+3.08 % at Lagrange.
+
+### Decision-rule arithmetic and verdict
+
+The rule was declared before the runs: the current model is the common-mode cause if the tree
+symmetry mean is <= 1e-3 T and abs(m_x) <= 1 A m^2 and abs(Fz) is inside [51.68, 57.12] N with
+pole_exact_bz inside [-1.82875, -1.67125] T; a live contributor if symmetry is restored (the same
+two thresholds) but abs(Fz) stays outside the band, or the tree abs(Fz) moves at least 5 % of
+77.221452 N (3.861 N) toward 54.4 N; not the cause if the asymmetry survives (mean >= 0.022598 T)
+or the tree abs(Fz) moves less than 5 %. For the B0 tree record: symmetry mean 6.837264e-04 T
+<= 1e-3 T and abs(m_x) 0.002564 A m^2 <= 1 A m^2, so symmetry is restored; abs(Fz) 82.626307 N is
+outside the [51.68, 57.12] N band; pole_exact_bz -1.768218 T is inside the [-1.82875, -1.67125] T
+band (1.04 % from -1.75 T). The tree abs(Fz) changed by +5.404855 N in magnitude (7.00 % of
+77.221452 N), away from 54.4 N: the distance to 54.4 N grew from 22.821452 N to 28.226307 N, so the
+toward-54.4 move is -5.404855 N and the 3.861 N toward criterion is not met. The literal rule fires
+**A live contributor**: symmetry restored, force outside the band. The force lands at 82.626307 N
+(9 x 5, +51.89 % above 54.4 N) and 80.138520 N (17 x 9, +47.31 %); B0 Lagrange reads 82.417779 N
+(+51.50 %) and 79.954910 N (+46.98 %), so the divergence-free current moves the force 7.00 % away
+from the shipped 77.221452 N baseline and not toward 54.4 N. The field move is 1.36 % from the
+tree baseline (-1.744407 T to -1.768218 T) and lands inside the 4.5 % field gate.
+
+### Gauge-sensitivity verdict
+
+Tree versus Lagrange at B0: abs(Fz) relative difference 0.2524 % (threshold 5 %) and pole_exact_bz
+relative difference 0.0059 % (threshold 0.5 %), both inside, so **Gauge sensitivity disappears**.
+Round 13 measured a 37.33 % tree-to-Lagrange force shift and 13.22 % pole-field shift on the same
+shipped current; with the CoilSolver current the two gauges agree to 0.25 % in force and 0.006 % in
+field. At B2 the same comparison reads 0.3855 % force and 0.0085 % field, also inside.
+
+### Stage 2: B2 box
+
+The B2 rung (h = 0.16 m, 43 x 32 x 43 = 59 168 hexes, 63 888 nodes, same 9 750 coil cells) was run
+with the same CoilSolver variant in both gauges.
+
+| tag | gauge | nl iters | residual | wall (s) | Fz 9x5 (N) | Fz 17x9 (N) | pole_exact_bz (T) | pole 9x5 (T) | pole 17x9 (T) | yoke_mean_Bz (T) | nodal Fz (N) | U (J) | W' (J) | m_x (A m^2) | sym mean (T) | sym max (T) | paired nodes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| B2 | tree | 8 | 7.925e-06 | 161.4 | -82.775806 | -80.281631 | -1.768220 | -1.768219 | -1.768390 | +0.400350 | -97.521040 | 0.476056 | 1.146558 | -0.011242 | 8.489910e-04 | 8.542074e-02 | 63 888 |
+| B2 | lagrange | 7 | 5.464e-06 | 423.3 | -82.456704 | -79.992620 | -1.768069 | -1.768068 | -1.768239 | +0.400197 | -97.130390 | 0.475349 | 1.147046 | -2.4e-14 | 1.919448e-14 | 3.694933e-12 | 63 888 |
+
+Box-size spreads per gauge: tree force B0 -82.626307 N against B2 -82.775806 N, spread 0.149499 N
+over 82.626307 N = 0.1809 %, field B0 -1.768218 T against B2 -1.768220 T, spread 2.671e-06 T over
+1.768218 T = 0.0002 %; Lagrange force B0 -82.417779 N against B2 -82.456704 N, spread 0.038925 N
+over 82.417779 N = 0.0472 %, field B0 -1.768113 T against B2 -1.768069 T, spread 4.400e-05 T over
+1.768113 T = 0.0025 %. Against the round-12 tree Dirichlet box spread (25.3194 % force, 18.1680 %
+field) and the round-13 dipole-matched ABC spread (0.0995 %, 0.0039 %) the divergence-free current
+removes the box sensitivity in both gauges. B2 has m_steel (-0.011242, 0.007147, 7.041697) A m^2
+at tree and (-2.4e-14, 4.7e-14, 7.028360) A m^2 at Lagrange; steel-node mean B is (-4.249e-05,
+-3.752e-06, -0.080217) T at tree and (-7.4e-16, -9.9e-16, -0.080254) T at Lagrange.
+
+### What this settles for the force gate
+
+The non-divergence-free four-box coil current is the cause of the round-13 tree-gauge asymmetry
+(mean paired residual 0.045196 T to 6.837264e-04 T, m_x 28.0266 to 0.002564 A m^2) and of the
+tree-versus-Lagrange gauge sensitivity (37.33 % force and 13.22 % field to 0.25 % and 0.006 %), on
+both the B0 and B2 boxes; the Lagrange-gauge result with the shipped current was symmetric but the
+force and field were not gauge-invariant. With the CoilSolver current the gauges agree and the
+box spreads collapse to 0.18 % / 0.0002 % at tree and 0.047 % / 0.0025 % at Lagrange. The current
+model is nevertheless **A live contributor**, not the common-mode cause of the force offset: the
+force lands at 82.626307 N (9 x 5), 51.89 % above 54.4 N and outside the 5 % band, and moved away
+from 54.4 N rather than toward it, while the pole field lands at -1.768218 T inside the field gate.
+The 5 % force gate [51.68, 57.12] N and the strict `xfail` on
+`test_team20_force_gate_at_3000at` stay open and unchanged. No default change is made:
+`examples/team20-field-3000at.json`, `src/magwave/engines/elmer/force.py`, `deck.py`'s default
+output (`Fix Input Current Density = Logical false`, tree gauge, `AV {e} = 0`), the mesher
+defaults and policy, the device geometry, both gates, the strict `xfail`, the pinned image, round 2
+to 13 numbers, ADR 0017 and ADR 0018 are unchanged; the hypothesis lives only here and in the
+Stage 0 log, and ROADMAP is left to a later docs PR.
+
+- **The merged-coil variant builder keeps the shipped four boxes, geometry, volumes and tensor grid
+  and the validator refuses any other diff, the shipped example path and containment failures.**
+  The B0 variant diff is `assembly.regions` only; B2 adds `assembly.outer_box`; the merged coil
+  body has 4 boxes, element_size [0.004, 0.004, 0.004], volume 3.964464e-4 m^3 and 9 750 cells and
+  the mesh identity guard requires identical axis lines, 68 850 / 74 060 (B0) and 59 168 / 63 888
+  (B2).
+  -- enforced-by: tests/test_team20_coil_current.py::test_variant_case_build_validate_and_cli_refusals
+- **The SIF transform is a pure string function: the coil variant removes the Body Force, switches
+  the coil body to Equation 2 with Active Solvers(4) = 1 2 3 4, adds Use Elemental CoilCurrent and
+  appends the Solver 4 CoilSolver block with Coil Normal(3), Normalize Coil Current False and Use
+  Unity Conductivity True; the jfix variant toggles only the Fix Input Current Density line; the
+  shipped deck defaults stay tree gauge and Fix false.** Missing or duplicate markers and unknown
+  mechanisms or gauges raise ValueError.
+  -- enforced-by: tests/test_team20_coil_current.py::test_coil_current_sif_transforms_and_purity
+- **The cell-face-flux divergence diagnostic is pinned on the shipped four-box J: max abs(div)
+  862 663 906.1421664 A/m^3, L1 source 21 600.0 A, net 0, max cell flux 12.0 A, face-jump L1
+  24 000.0 A, and the mid-arm cuts are +3000, -3000, -3000, +3000 A at 3000.0 AT loop current.**
+  Constant synthetic fields give div 0 and a stepped field across an interface is flagged.
+  -- enforced-by: tests/test_team20_coil_current.py::test_shipped_current_divergence_and_mid_arm_cuts
+- **The synthetic divergence, stepped-interface, mid-arm cut and error paths are covered.**
+  Wrong shapes, non-finite fields and unsorted axis lines raise ValueError.
+  -- enforced-by: tests/test_team20_coil_current.py::test_synthetic_divergence_constant_step_and_errors
+- **The synthetic mid-arm cut diagnostic returns the expected signs and currents.**
+  -- enforced-by: tests/test_team20_coil_current.py::test_synthetic_mid_arm_cuts
+- **The symmetry diagnostic pairs all nodes under the z-axis mirror, reports the round-13 |x| >= 5 mm
+  subset, and computes the steel-node mean B on synthetic fields and boxes.** Non-symmetric axes
+  raise ValueError.
+  -- enforced-by: tests/test_team20_coil_current.py::test_symmetry_diagnostic
+- **The pre-declared decision rule, the gauge-sensitivity thresholds and the box-spread arithmetic
+  are pinned at their exact boundaries.** Common mode at sym mean 1e-3 T, abs(m_x) 1.0 A m^2,
+  abs(Fz) 51.68 / 57.12 N and pole -1.67125 / -1.82875 T inclusive; live contributor for symmetry
+  restored with force or field outside band or a >= 3.8610726 N move toward 54.4 N; not the cause
+  for mean >= 0.022598 T or a move below 5 %; gauge thresholds 5 % and 0.5 % inclusive.
+  -- enforced-by: tests/test_team20_coil_current.py::test_decision_rule_gauge_sensitivity_and_box_spread
+- **The record block and offline analyser print the records table, per-face table, B0/B2 spreads,
+  decision-rule arithmetic, verdict and gauge sensitivity with n/a for missing fields and "box
+  spread: not run" without B2; the CLI help and analyse error paths are pinned.**
+  -- enforced-by: tests/test_team20_coil_current.py::test_format_record_block_analyse_and_cli
+- **The runner validates the variant case before Docker, refuses to solve unless
+  MAGWAVE_TEAM20_SOLVE=1, records a nonlinear ceiling with converged False when Elmer aborts, and the
+  build writer refuses the shipped example and its directory.** Example bytes stay unchanged and no
+  record file is created on a gated or refused run.
+  -- enforced-by: tests/test_team20_coil_current.py::test_env_gate_and_failure_handling
+- **The VTU vector, scalar and cell-array readers parse appended-binary Elmer VTU files, slice the
+  first `elements` volume tuples and reject missing arrays and DTD/entity declarations; the jfix
+  reconstruction builds J_input - grad(jfix).**
+  -- enforced-by: tests/test_team20_coil_current.py::test_vtu_readers_and_jfix_reconstruction
+- **The shipped example and deck defaults stay byte-identical after the tool runs.**
+  `examples/team20-field-3000at.json` keeps its bytes and `assembly_sif` still emits
+  `Fix Input Current Density = Logical false`, `Use Tree Gauge = Logical True`,
+  `Use Lagrange Gauge = Logical False` and `AV {e} 1 = Real 0.0`.
+  -- enforced-by: tests/test_team20_coil_current.py::test_shipped_example_bytes_unchanged
+- **The force gate stays open and the strict xfail stays with it.**
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **Stage 0 records the Jfix nonlinear ceiling in both gauges on the shipped B0 mesh.**
+  Tree gauge: 40 iterations, exit 1, last ITER=39 NRM 5.5068901e-06 RELC 9.7328931e-03, RELC band
+  6.45e-3 to 2.26e-2 from iteration 13, wall 1121.6 s. Lagrange gauge: 40 iterations, exit 1, last
+  ITER=39 NRM 4.3332883e-05 RELC 7.8657943e-05, RELC band 6.60e-5 to 8.29e-5 from iteration 13,
+  iteration 8 RELC 7.5211452e-05, wall 3548.8 s. Both are solver ceilings at tolerance 1e-5 and
+  no 120-iteration diagnostic was needed because the bands are flat.
+  -- prose-only: measured probes on the pinned image; logs and histories are recorded, not asserted in CI
+- **Stage 0 records the CoilSolver keyword block, log lines and the convergence on B0.**
+  Merged closed coil body 9 750 cells, 3.964464e-4 m^3; Coil Normal(3) = Real 0.0 0.0 1.0;
+  Normalize Coil Current False; Use Unity Conductivity True; Calculate Elemental Fields True;
+  Use Elemental CoilCurrent True; 8 nonlinear iterations, RELC 8.3644962e-06, wall 195.9 s.
+  -- prose-only: measured probe on the pinned image; keyword block and log lines are reported, not asserted in CI
+- **Stage 0 proves the fixed current: L1 cell-flux divergence 6 409.05 A against 21 600.0 A shipped,
+  net coil-boundary flux 1.68e-11 A, loop current 3000.0000000005 A, and the divergence is zero in
+  the finite-element weak sense but only to mesh resolution in the cell-face-flux measure.** The
+  shipped four-box J has 8 x 3000 A jump sheets and mid-arm cuts of 3000.00 A per arm; the failure
+  is loop closure at the corners.
+  -- prose-only: measured current diagnostics on the shipped B0 mesh; numbers are reported, not asserted in CI
+- **The Stage 1 B0 table, per-face Maxwell breakdown, symmetry and moment numbers are recorded.**
+  Tree: Fz -82.626307 N (9 x 5), -80.138520 N (17 x 9), pole -1.768218 T, symmetry mean
+  6.837264e-04 T (74 060 nodes), max 0.0855505 T, m_x 0.002564 A m^2, steel-node mean B
+  (1.145e-05, 3.896e-05, -0.081456) T. Lagrange: Fz -82.417779 N, pole -1.768113 T, symmetry mean
+  1.274903e-14 T, max 3.106e-12 T, m_x 2.2e-13 A m^2. The round-13 baseline numbers are quoted
+  unchanged.
+  -- prose-only: measured TEAM 20 solves on the pinned image; reported, not asserted in CI
+- **The decision-rule arithmetic and verdict are recorded as written.** Symmetry restored (mean
+  <= 1e-3 T, abs(m_x) <= 1 A m^2), abs(Fz) 82.626307 N outside [51.68, 57.12] N, pole -1.768218 T
+  inside [-1.82875, -1.67125] T, move toward 54.4 N -5.404855 N (away), threshold 3.861 N not met;
+  verdict A live contributor with the force landing at 82.626307 N (9 x 5) and 80.138520 N
+  (17 x 9).
+  -- prose-only: measured decision-rule arithmetic from the Stage 1 records; reported, not asserted in CI
+- **The gauge-sensitivity verdict is recorded: it disappears on both boxes.** B0 tree versus
+  Lagrange force difference 0.2524 % (threshold 5 %) and field difference 0.0059 % (threshold
+  0.5 %); B2 0.3855 % force and 0.0085 % field; against round 13's 37.33 % force and 13.22 % field
+  gauge shift.
+  -- prose-only: measured gauge comparison from the Stage 1 and 2 records; reported, not asserted in CI
+- **The Stage 2 B2 table and box spreads are recorded.** Tree force spread 0.1809 %, field spread
+  0.0002 %; Lagrange force spread 0.0472 %, field spread 0.0025 %; against the round-12 tree
+  Dirichlet 25.3194 % / 18.1680 % and round-13 ABC 0.0995 % / 0.0039 %.
+  -- prose-only: measured TEAM 20 B2 solves on the pinned image; reported, not asserted in CI
+- **The force gate stays unchanged and the closing disposition is recorded.** The CoilSolver current
+  removes the asymmetry and the gauge sensitivity but lands the force 51.89 % above 54.4 N outside
+  the 5 % band; no default change, no gate move, no round 2 to 13 re-baseline, ADR 0017 and ADR
+  0018 untouched, ROADMAP left to a later docs PR, the hypothesis recorded only in this ADR and
+  the Stage 0 log.
+  -- prose-only: closing disposition of the round-14 measurement; reported, not asserted in CI
+
+Round-14 commands (each run from the repository root; the solves are env-gated):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_coil_current.py build --tag B0 --out build/team20-round14/team20-field-3000at-b0-coil.json
+env -u PYTHONPATH .venv/bin/python tools/team20_coil_current.py build --tag B2 --out build/team20-round14/team20-field-3000at-b2-coil.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_coil_current.py run --tag B0 --gauge tree --out build/team20-round14/coilcurrent.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_coil_current.py run --tag B0 --gauge lagrange --out build/team20-round14/coilcurrent.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_coil_current.py run --tag B2 --gauge tree --out build/team20-round14/coilcurrent.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_coil_current.py run --tag B2 --gauge lagrange --out build/team20-round14/coilcurrent.json
+env -u PYTHONPATH .venv/bin/python tools/team20_coil_current.py analyse --records build/team20-round14/coilcurrent.json
+```
+
+All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5 and the 40-iteration cap.
+
 ## Consequences
 
 - Rounds 2 to 12 establish that the TEAM 20 force does not converge in this model family.
@@ -1894,11 +2220,21 @@ All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5 and the 40-it
   Lagrange-gauge Dirichlet spread alone is 0.1495 % / 0.0069 %, the gauge shift moves the B0 force by
   37.33 %, and the converged force is 106.070746 N, 94.98 % above 54.4 N. The shipped tree baseline
   is not 180-degree symmetric because the coil current is not divergence-free in the shipped deck.
+- Round 14 made the coil current divergence-free with CoilSolver on the merged closed coil body.
+  It restores tree-gauge symmetry (mean paired 6.837264e-04 T, m_x 0.002564 A m^2), removes the
+  gauge sensitivity (tree versus Lagrange 0.2524 % force / 0.0059 % field at B0 and 0.3855 % /
+  0.0085 % at B2), and collapses the box spreads to 0.1809 % force / 0.0002 % field at tree and
+  0.0472 % / 0.0025 % at Lagrange. The force lands at 82.626307 N (9 x 5) and 80.138520 N
+  (17 x 9), 51.89 % and 47.31 % above 54.4 N and further from 54.4 N than the shipped 77.221452 N,
+  so the pre-declared verdict is A live contributor, not the common-mode cause; the pole field
+  lands at -1.768218 T inside the field gate. The Jfix mechanism does not converge to 1e-5 in
+  either gauge within the 40-iteration cap and is recorded as a solver ceiling.
 - The force gate stays open and the strict `xfail` stays with it. The shipped geometry, both
   gates, the strict `xfail` and all recorded numbers are unchanged. Round 13 tested the asymptotic
   (dipole-matched) outer boundary and measured a Lagrange-gauge spread collapse confounded with the
-  tree-to-Lagrange gauge change; the force sits 94.98 % above 54.4 N, so the force gate stays open.
-  `src/magwave/engines/elmer/force.py`, the mesher default path, the geometry and the 27 benchmarks
-  are unchanged by this ADR; the round-11, round-12 and round-13 tools and the round-2 mesher
-  control are opt-in.
+  tree-to-Lagrange gauge change; round 14 made the coil current divergence-free, which restores
+  symmetry and removes the gauge sensitivity but lands the force at 82.626307 N (51.89 % above
+  54.4 N), so the force gate stays open. `src/magwave/engines/elmer/force.py`, the mesher default
+  path, the geometry and the 27 benchmarks are unchanged by this ADR; the round-11, round-12,
+  round-13 and round-14 tools and the round-2 mesher control are opt-in.
 

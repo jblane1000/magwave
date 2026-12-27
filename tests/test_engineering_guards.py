@@ -524,11 +524,25 @@ def test_mapper_counts_on_this_tree():
     # with the gauge caveat, the dipole-only outer boundary residual and the
     # open force-gate closing disposition), so the pin moves 240/157/83 ->
     # 258/168/90 in the same commit.
+    # ADR 0019's round-14 section adds 20 constraints: 12 enforced (the
+    # merged-coil variant builder/validator/CLI refusals, the pure SIF
+    # transforms, the shipped-current divergence and mid-arm cuts, the
+    # synthetic divergence and error paths, the synthetic mid-arm cuts, the
+    # symmetry diagnostic, the decision-rule/gauge-sensitivity/box-spread
+    # boundaries, the record block/analyser/CLI, the env gate and failure
+    # handling, the VTU readers and jfix reconstruction, the unchanged shipped
+    # example and deck defaults and the open force gate reference) and 8
+    # prose-only (the Stage 0 Jfix nonlinear ceiling, the Stage 0 CoilSolver
+    # block and B0 convergence, the Stage 0 fixed-current proof, the Stage 1
+    # B0 table/symmetry/moment record, the decision-rule arithmetic and
+    # verdict, the gauge-sensitivity verdict, the Stage 2 B2 table and box
+    # spreads and the open force-gate closing disposition), so the pin moves
+    # 258/168/90 -> 278/180/98 in the same commit.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 258
-    assert payload["enforced"] == 168
+    assert payload["constraints"] == 278
+    assert payload["enforced"] == 180
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 90
+    assert payload["prose_only"] == 98
     assert payload["dangling"] == []
