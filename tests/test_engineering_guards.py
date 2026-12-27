@@ -511,11 +511,24 @@ def test_mapper_counts_on_this_tree():
     # outcome, the field-gate reading, the open force-gate reading, the ADR 0017
     # open-boundary measurement and ADR 0018 scope note and the closing
     # hypothesis), so the pin moves 223/147/76 -> 240/157/83 in the same commit.
+    # ADR 0019's round-13 section adds 18 constraints: 11 enforced (the dipole
+    # potential and sphere moment, the MATC dipole boundary and Lagrange-gauge
+    # SIF transform, the steel moment integrator, the coil and total moment
+    # sum, the fixed-point convergence check, the box-spread and sphere
+    # decision rules, the record block and offline analyser, the CLI help and
+    # analyse errors, the pre-Docker validation and solve env gate, the
+    # unchanged shipped example and deck defaults and the open force gate
+    # reference) and 7 prose-only (the Stage 0 image probe and gauge split,
+    # the 5R sphere validation table, the TEAM 20 fixed-point history, the
+    # tree-gauge symmetry and moment diagnostic, the box spread arithmetic
+    # with the gauge caveat, the dipole-only outer boundary residual and the
+    # open force-gate closing disposition), so the pin moves 240/157/83 ->
+    # 258/168/90 in the same commit.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 240
-    assert payload["enforced"] == 157
+    assert payload["constraints"] == 258
+    assert payload["enforced"] == 168
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 83
+    assert payload["prose_only"] == 90
     assert payload["dangling"] == []

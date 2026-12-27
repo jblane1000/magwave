@@ -1590,6 +1590,272 @@ G2 produced no record on either attempt; the record file holds B0, B1, B2 and G1
 3000 AT, tolerance 1e-5, the 40-iteration cap except the documented G2 120-iteration retry, and
 the unchanged pinned image.
 
+## Round 13: the dipole-matched asymptotic outer boundary and the gauge-dependence of the shipped TEAM 20 baseline
+
+Measured 2026-12-27 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5,
+clearance policy unchanged, with `examples/team20-field-3000at.json`,
+`src/magwave/engines/elmer/force.py`, the device geometry, the shipped Dirichlet outer boundary,
+the 4.5 % field gate and the 5 % force gate unchanged. Records are in `build/team20-round13/`
+(gitignored) and were produced by `tools/team20_open_boundary.py`. ADR 0017 defines the magnetised
+sphere truncation measurement cited in Stage 1 and ADR 0018 defines the TEAM 20 multi-body assembly
+path; neither pinned text is edited. `docs/ROADMAP.md` is left for a later docs PR.
+
+### Stage 0: the pinned image probe
+
+The pinned image's `/usr/share/elmersolver/lib/SOLVER.KEYWORDS` contains generic boundary keywords
+at lines 61 (`Electric Infinity BC`), 74 (`Infinity BC`), 354 (`Robin Coefficient`), 1550 and 1551
+(`electric robin coefficient` and `electric robin coefficient im`), 1772
+(`infinity bc temperature`), 1918 (`farfield potential`) and 1954 (`electric infinity bc`). None
+belongs to the 3D `MagnetoDynamics` `WhitneyAVSolver`: `strings` on `MagnetoDynamics.so` returns no
+infinity, Robin, asymptotic or far-field keyword, while `MagnetoDynamics2D.so` carries `Infinity BC`
+and `localmatrixinfinitybc`. The 3D solver has no native open-boundary, far-field or Robin keyword
+in this image.
+
+The inhomogeneous outer vector potential was driven by MATC coordinate expressions:
+`AV {e} 1/2/3 = Variable Coordinate 1, Coordinate 2, Coordinate 3` with `Real MATC "..."` using
+`tx(0)=x`, `tx(1)=y`, `tx(2)=z`. Elmer 9.0 parsed the block under both gauges and logged
+`EnforceDirichletConditions: Dirichlet conditions enforced for dofs: 20340` on the B0 mesh. The
+tree gauge logged `WhitneyAVSolver: Volume tree edges: 74059 of total: 216844`; the Lagrange gauge
+logged `WhitneyAVSolver: Utilizing Lagrange multipliers for gauge condition in steady state
+computation` and `Lagrange Gauge penalization coefficient 1.0000000000000000`.
+
+A uniform 0.01 T probe (`A = (-0.5 B0 y, 0.5 B0 x, 0)`, synthetic coil-only assembly) separated the
+two gauges at equal linear settings:
+
+| element size (m) | nodes | tree Bz centre (T) | tree error | Lagrange Bz centre (T) | Lagrange error |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.025 | 343 | 0.00887191 | -11.28 % | 0.0100000000 | +6.5e-12 |
+| 0.0125 | 2 197 | 0.00969472 | -3.05 % | 0.0100000000 | +2.2e-12 |
+| 0.00625 | 9 261 | 0.00925919 | -7.41 % | 0.0100000000 | -6.2e-13 |
+
+The tree gauge accepts the MATC block but does not honour it: Elmer's tree gauge zeroes tree-edge
+degrees of freedom at each assembly (`SetDOFToValue(Solver,i,0._dp)` for `TreeEdges` in
+`WhitneyAVSolver.F90`), so inhomogeneous boundary values on tree edges are lost. The Lagrange gauge
+with `Use Piola Transform = Logical False` honours the boundary values to machine precision at all
+three resolutions. Two further trials were not usable on the full 68 850-hex mesh:
+`Use Piola Transform = Logical True` with the Lagrange gauge and direct MUMPS reached 16.3 GB
+resident memory and was still in its first linear factorization after more than five minutes
+(killed), and `Fix Input Current Density = Logical True` with the Lagrange gauge was still
+oscillating at nonlinear iteration 8 with relative change 7.52e-5 against the 1e-5 tolerance (killed)
+after logging `JfixPotentialSolver: Norm for Jfix computation: 3.950E+07`.
+
+The Lagrange gauge with `Use Piola Transform = Logical False` and the shipped Dirichlet wall does
+not reproduce the shipped tree-gauge baseline on the B0 mesh: it gives `pole_exact_bz` -1.975015 T
+(tree -1.744407 T), Maxwell `pole_force_box` Fz -106.048451 N (tree -77.221452 N), `U` 0.885504 J
+(tree 4.881562 J) and `W'` 4.603285 J (tree 6.250035 J), in 2 nonlinear iterations at residual
+7.80e-7. The reason is visible in the solution's own fields: the four shipped coil boxes set a
+piecewise-constant current density whose normal component is discontinuous across the shared corner
+faces, so the coil current is not divergence-free, and the shipped deck sets
+`Fix Input Current Density = Logical false`. On the B0 mesh the tree-gauge solution breaks
+180-degree rotational symmetry about z: over 67 620 paired nodes the mean `abs(Bx + Bx_mirrored)` is
+0.045196 T with maximum 2.6367 T, the steel-node mean B is (0.104336, -0.000376, -0.108175) T, and
+the solution's own moment gives `m_x` 28.0266 A m^2. The Lagrange-gauge Dirichlet solution is
+symmetric to 1.4e-4 T maximum (mean 5.2e-7 T) and gives `m_x` 1.2e-6 A m^2.
+
+### Stage 1: magnetised sphere validation
+
+The B2 sphere case (ADR 0017, `tests/test_elmer_open_boundary.py`, `mu_r = 1.0`, `R = 0.01 m`,
+`Mp = 3.2e5 A/m`, 5R box, 49 probes) was solved with the shipped deck and with the analytic dipole
+`A(r) = mu0/(4 pi) (m x r)/|r|^3`, `m = (4/3) pi R^3 Mp` along z. Both runs use the same 15 187 node,
+14 688 element nested mesh and the Piola plus Lagrange sphere deck.
+
+| mode | box | probes | 49-probe rel L2 | L2^2 | 42-probe exterior rel L2 | reduction vs Dirichlet |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dirichlet | 5R | 49 | 1.3758 % | 1.8929e-04 | 6.0632 % | n/a |
+| dipole-matched | 5R | 49 | 0.2719 % | 7.3903e-06 | 1.2777 % | 5.06x |
+
+The dipole-matched 5R error is below the 0.2993 % success threshold (10R Dirichlet level) and above
+the 0.2703 % strong threshold (20R Dirichlet level) by 0.0016 percentage points (0.574 %). Stage 1
+validates the mechanism on the sphere only; no gate moves.
+
+### Stage 2: TEAM 20 fixed-point history
+
+The fixed point starts from the shipped tree-gauge Dirichlet solve at iteration 0 and uses the
+Lagrange gauge with `Use Piola Transform = Logical False` for every dipole boundary iteration. The
+moment is `m = 0.5 * integral(r x J_free) dV + integral(M) dV` with `M = B/mu0 - H` from the VTU's
+own `magnetic flux density` and `magnetic field strength` nodal vectors. The free-current term is
+exact `0.5 V (c x J)` over the four coil boxes, (0, 0, -9.747000) A m^2, cross-checked against
+tensor-grid cell quadrature to relative delta 5.36e-14. The steel term integrates over 7 472
+tensor-grid cells inside the pole and yoke boxes (steel volume 3.08350e-4 m^3) by trilinear midpoint
+sampling and a 2x2x2 sub-cell refinement; the largest quadrature relative delta across all records
+is 5.59e-14. Every record carries the per-face Maxwell contributions, nodal force, `U` and `W'`.
+
+| tag | iteration | gauge | boundary | m_x | m_y | m_z (A m^2) | abs(dm)/abs(m) | Fz (N) | dFz (N) | nl iterations | residual | wall (s) | pole_exact_bz (T) | pole 9x5 (T) | pole 17x9 (T) | yoke_mean_Bz (T) | nodal Fz (N) | U (J) | W' (J) |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| B0 | 0 | tree | dirichlet | +28.0266 | -0.0196 | -10.8360 | n/a | -77.221452 | n/a | 7 | 4.783e-06 | 162.57 | -1.744407 | -1.744406 | -1.744575 | +0.376457 | -90.781160 | 4.881562 | 6.250035 |
+| B0 | 1 | lagrange | dipole-matc | +0.5736 | -0.0001 | -15.0377 | 1.846e+00 | -106.063668 | -28.842216 | 2 | 1.122e-07 | 181.85 | -1.975035 | -1.975044 | -1.975230 | +0.331848 | -132.848400 | 0.886047 | 4.588918 |
+| B0 | 2 | lagrange | dipole-matc | +0.0117 | -0.0000 | -15.1599 | 3.793e-02 | -106.070746 | -0.007077 | 2 | 5.376e-07 | 183.11 | -1.975043 | -1.975052 | -1.975238 | +0.330966 | -132.867500 | 0.883738 | 4.581575 |
+| B2 | 0 | tree | dirichlet | -20.1846 | -0.0021 | -8.1448 | n/a | -79.354737 | n/a | 26 | 8.444e-06 | 482.46 | -1.752891 | -1.752891 | -1.753060 | +0.213114 | -93.654270 | 3.674283 | 4.665161 |
+| B2 | 1 | lagrange | dipole-matc | -1.4439 | -0.0000 | -13.1528 | 1.466e+00 | -105.934941 | -26.580204 | 2 | 6.419e-07 | 131.23 | -1.974931 | -1.974931 | -1.975126 | +0.348770 | -132.555800 | 0.901319 | 4.744923 |
+| B2 | 2 | lagrange | dipole-matc | -0.1033 | -0.0000 | -13.6251 | 1.043e-01 | -105.962456 | -0.027515 | 2 | 2.487e-07 | 130.16 | -1.974963 | -1.974972 | -1.975158 | +0.343664 | -132.633800 | 0.894674 | 4.707730 |
+| B2 | 3 | lagrange | dipole-matc | -0.0074 | -0.0000 | -13.6699 | 7.741e-03 | -105.965176 | -0.002720 | 2 | 3.090e-07 | 130.77 | -1.974967 | -1.974976 | -1.975161 | +0.343196 | -132.637900 | 0.894365 | 4.704347 |
+
+B0 stopped at iteration 2 with `converged_outer=True` and `stop_reason=force` (force change 0.007077 N
+below 0.01 N; `abs(dm)/abs(m)` 3.793e-02). B2 stopped at iteration 3 with `converged_outer=True` and
+`stop_reason=force` (force change 0.002720 N; `abs(dm)/abs(m)` 7.741e-03). Iteration 0 reproduces
+the round-12 baselines exactly: B0 at 68 850 hexes, 74 060 nodes, 7 iterations and residual
+4.783e-06 gives -77.221452 N and -1.744407 T; B2 at 59 168 hexes, 63 888 nodes, 26 iterations and
+residual 8.444e-06 gives -79.354737 N and -1.752891 T. Iteration 1 carries the tree-to-Lagrange gauge
+change; its `dFz` (-28.842216 N at B0, -26.580204 N at B2) is dominated by that gauge shift, not by
+the dipole boundary. The moment's tree-gauge `m_x` (28.0266 A m^2 at B0, -20.1846 A m^2 at B2)
+contracts under the Lagrange gauge: B0 0.5736 then 0.0117 A m^2; B2 -1.4439, -0.1033 then -0.0074
+A m^2. At the final records the free-current moment is (0, 0, -9.747000) A m^2 and the steel moment
+is (0.011732, -1.6e-7, -5.412933) A m^2 at B0 and (-0.007379, -8.2e-7, -3.922912) A m^2 at B2.
+
+Maxwell `pole_force_box` per-face contributions at the last recorded iteration (newtons):
+
+| face | B0 | B2 |
+| --- | ---: | ---: |
+| z_min | -113.318101 | -113.082963 |
+| z_max | +2.328475 | +2.271923 |
+| x_min | +1.966243 | +1.952801 |
+| x_max | +1.966463 | +1.952663 |
+| y_min | +0.493087 | +0.470200 |
+| y_max | +0.493087 | +0.470201 |
+| total | -106.070746 | -105.965176 |
+
+### Box spread arithmetic and the pre-declared verdict
+
+The decision rule was declared before the runs: the asymptotic boundary works on TEAM 20 if the ABC
+box-size spread between B0 (`h = 0.25 m`) and B2 (`h = 0.16 m`) is at most 2 % in force and at most
+0.5 % in pole field, with the round-12 Dirichlet reference spread 25.3194 % force and 18.1680 %
+field; partial if the fixed point converges but the spread exceeds either; not established if the
+fixed point does not converge or the image cannot impose inhomogeneous AV. Force series on the
+Maxwell `pole_force_box`: B0 -106.070746 N, B2 -105.965176 N; max -105.965176 N, min -106.070746 N,
+spread 0.105570 N, denominator 106.070746 N, spread 0.0995 %. Field series on `pole_exact_bz`: B0
+-1.975043 T, B2 -1.974967 T; max -1.974967 T, min -1.975043 T, spread 0.000076 T, denominator
+1.975043 T, spread 0.0039 %. The literal pre-declared rule fires: verdict **The asymptotic boundary
+works on TEAM 20**. Gate table against 54.4 N and the 5 % band [51.68, 57.12] N:
+
+| tag | abs(Fz) (N) | signed error vs 54.4 N | within 5 % gate |
+| --- | ---: | ---: | --- |
+| B0 | 106.070746 | +94.98 % | False |
+| B2 | 105.965176 | +94.79 % | False |
+
+The spread collapse is not attributable to the dipole boundary alone. The Lagrange-gauge Dirichlet
+spread measured separately on the same two meshes is 0.1495 % force (B0 -106.048451 N, B2
+-105.889948 N) and 0.0069 % field (B0 -1.9750145 T, B2 -1.9748787 T). The gauge change alone moves
+the B0 force by 37.33 % and the pole field by 13.22 % relative to the shipped tree baseline. The
+dipole boundary itself moves the converged force by -0.022295 N at B0 and -0.075228 N at B2, and the
+pole field by -2.8483e-5 T and -8.8269e-5 T. The ABC reduces the Lagrange-gauge spread from 0.1495 %
+to 0.0995 % force (33.4 % relative) and from 0.0069 % to 0.0039 % field (44.0 % relative). Both fixed
+points stopped on the force-change criterion (0.007077 N at B0, 0.002720 N at B2), not the moment
+criterion (`abs(dm)/abs(m)` 3.793e-02 and 7.741e-03). On the B0 outer boundary the dipole field for
+the converged moment has mean magnitude 1.0783e-4 T against the measured boundary field 2.9266e-4 T
+(ratio 0.3684) and relative L2 residual 0.9699; the next multipole term was not implemented in this
+round, so dipole-only was used and the boundary residual remains large.
+
+### What this settles for the force gate
+
+The literal pre-declared rule fires "The asymptotic boundary works on TEAM 20" on the ABC box
+spread (0.0995 % force, 0.0039 % field, against the round-12 tree Dirichlet 25.3194 % / 18.1680 %),
+but the collapse is confounded with the tree-to-Lagrange gauge change and the converged force is
+106.070746 N, 94.98 % above 54.4 N and outside the 5 % band. The force gate therefore stays open and
+the strict `xfail` stays with it. The shipped tree-gauge baseline is not 180-degree rotationally
+symmetric because the shipped coil current is not divergence-free at its box-corner interfaces
+while the deck sets `Fix Input Current Density = Logical false`; that is a candidate common-mode
+contributor to the box and gauge sensitivity, recorded here as a hypothesis only. No solver
+retune, image change, mesh policy change, current-model change, gate move or round 2 to 12
+re-baseline is made; `examples/team20-field-3000at.json`, `src/magwave/engines/elmer/force.py`,
+the mesher default path, the device geometry, both gates, the strict `xfail`, ADR 0017, ADR 0018
+and all recorded numbers are unchanged.
+
+- **The dipole vector potential and sphere moment are implemented and pinned on the analytic values.**
+  `dipole_A` uses `mu0/(4 pi) (m x r)/|r|^3`, agrees with `sphere_magnet_A` and reproduces the
+  sphere moment `4 pi R^3 Mp/(mu_r+2)`.
+  -- enforced-by: tests/test_team20_open_boundary.py::test_dipole_A_and_sphere_moment
+- **The outer boundary block is the shipped Dirichlet block at zero moment and a MATC dipole block
+  that switches the deck to the Lagrange gauge at non-zero moment, with the shipped deck defaults
+  untouched.** Tree gauge at non-zero moment is refused at the Stage 0 finding.
+  -- enforced-by: tests/test_team20_open_boundary.py::test_dipole_boundary_block_and_sif_transforms
+- **The steel moment integrator sums trilinear `M = B/mu0 - H` over tensor-grid cells inside the
+  steel boxes with a 2x2x2 refinement check.** Constant and linear synthetic fields and partial box
+  selection are pinned.
+  -- enforced-by: tests/test_team20_open_boundary.py::test_steel_moment_constant_linear_and_partial
+- **The free-current moment is the exact `0.5 V (c x J)` box sum, cross-checked against tensor-grid
+  cell quadrature, and the total moment is the sum of the coil and steel terms.**
+  -- enforced-by: tests/test_team20_open_boundary.py::test_coil_moment_quadrature_and_dipole_moment
+- **The fixed-point convergence check stops on `abs(dm)/abs(m) < 1e-3` or force change `< 0.01 N`
+  at the exact boundaries.** `check_convergence` returns none, moment, force or both from the last
+  two history records.
+  -- enforced-by: tests/test_team20_open_boundary.py::test_outer_step_and_check_convergence
+- **The pre-declared box-spread decision rule and the sphere success/strong thresholds are
+  implemented and tested at their inclusive boundaries.** Force spread at most 2 % and field spread
+  at most 0.5 % return `The asymptotic boundary works on TEAM 20`; either exceeded returns `Partial`;
+  a non-converged outer history returns the not-established text; sphere 0.2993 % and 0.2703 %
+  boundaries are pinned.
+  -- enforced-by: tests/test_team20_open_boundary.py::test_spread_abc_verdict_and_sphere_verdict
+- **The record block and the offline analyser print the sphere table, the per-tag fixed-point
+  history, the last-iteration face table, the spread arithmetic, the gate table and the verdict,
+  with n/a for missing optional fields and `box spread: not run` when B0 or B2 is absent.**
+  -- enforced-by: tests/test_team20_open_boundary.py::test_format_record_block_and_analyse
+- **The CLI help paths and the analyse error paths (`ERROR:` stderr, exit 1) are pinned.**
+  -- enforced-by: tests/test_team20_open_boundary.py::test_cli_help_and_analyse
+- **The runner validates the case, diff path, outer box, containment and near-mesh identity before
+  Docker and refuses to solve unless `MAGWAVE_TEAM20_SOLVE=1` is set; the build writer refuses the
+  shipped example and its directory.** The example bytes stay unchanged and no record file is
+  created on a refused or gated run.
+  -- enforced-by: tests/test_team20_open_boundary.py::test_guards_without_docker
+- **The shipped example and the deck defaults stay byte-identical and tree-gauge Dirichlet after the
+  tool runs.** `examples/team20-field-3000at.json` keeps its bytes and `assembly_sif` still emits
+  `AV {e} 1 = Real 0.0` and `Use Tree Gauge = Logical True`.
+  -- enforced-by: tests/test_team20_open_boundary.py::test_shipped_example_and_deck_defaults_unchanged
+- **The force gate stays open and the strict `xfail` stays with it.** The 5 % force gate, 54.4 N
+  reference and strict `xfail` are unchanged.
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **Stage 0 finds no native 3D open-boundary keyword and separates the two gauges.** The tree gauge
+  accepts MATC but zeroes tree-edge DOFs (uniform 0.01 T centre error -11.28 %, -3.05 %, -7.41 % at
+  343, 2 197 and 9 261 nodes); the Lagrange gauge with `Use Piola Transform = Logical False` honours
+  the boundary to machine precision; Piola plus Lagrange direct MUMPS reached 16.3 GB and did not
+  finish the first factorization; `Fix Input Current Density = Logical True` was still oscillating
+  at iteration 8 with relative change 7.52e-5.
+  -- prose-only: measured probe on the pinned image; logs and numbers are reported, not asserted in CI
+- **The magnetised sphere 5R Dirichlet versus dipole-matched table is recorded.** Dirichlet 1.3758 %
+  and dipole-matched 0.2719 % 49-probe relative L2, a 5.06x reduction: success at the 0.2993 % 10R
+  level, 0.0016 percentage points above the 0.2703 % strong level.
+  -- prose-only: measured 5R sphere solves on the pinned image; reported, not asserted in CI
+- **The TEAM 20 fixed-point history is recorded per outer iteration for B0 and B2.** B0 stops at
+  iteration 2 (force change 0.007077 N, `abs(dm)/abs(m)` 3.793e-02) and B2 at iteration 3 (0.002720
+  N, 7.741e-03); both stop on the force criterion. Iteration 0 reproduces the round-12 baselines
+  exactly; iteration 1 carries the tree-to-Lagrange gauge change.
+  -- prose-only: measured TEAM 20 solves on the pinned image; reported, not asserted in CI
+- **The shipped tree-gauge baseline is not 180-degree rotationally symmetric and its own moment has
+  `m_x` 28.0266 A m^2 (B0) and -20.1846 A m^2 (B2).** The tree-gauge solution has mean paired-node
+  `abs(Bx + Bx_mirrored)` 0.045196 T and steel-node mean B (0.104336, -0.000376, -0.108175) T; the
+  Lagrange-gauge Dirichlet solution is symmetric to 1.4e-4 T maximum and has `m_x` 1.2e-6 A m^2.
+  The shipped coil current density is not divergence-free at the coil-box corner interfaces and the
+  deck sets `Fix Input Current Density = Logical false`.
+  -- prose-only: measured field symmetry and moment diagnostics on the shipped B0 mesh; reported, not asserted in CI
+- **The box spread arithmetic and the literal pre-declared verdict are recorded with the gauge
+  caveat.** ABC spread is 0.0995 % force and 0.0039 % field, so the rule fires `The asymptotic
+  boundary works on TEAM 20`; the Lagrange-gauge Dirichlet spread alone is 0.1495 % / 0.0069 %, the
+  gauge shift moves the B0 force by 37.33 %, and the dipole boundary moves it only -0.022295 N at B0
+  and -0.075228 N at B2.
+  -- prose-only: measured spread arithmetic from the round-13 records; reported, not asserted in CI
+- **The dipole-only outer boundary leaves a large residual and no higher multipole was implemented.**
+  On the B0 outer boundary the dipole field has mean magnitude 1.0783e-4 T against the measured
+  boundary field 2.9266e-4 T (ratio 0.3684) and relative L2 residual 0.9699; dipole-only was used.
+  -- prose-only: measured boundary residual on the B0 solution; reported, not asserted in CI
+- **The force gate is unchanged and the converged force lands 94.98 % above 54.4 N.** B0 reads
+  106.070746 N (+94.98 %) and B2 105.965176 N (+94.79 %), both outside the 5 % band [51.68, 57.12] N;
+  no round 2 to 12 number is re-baselined, both gates and the strict `xfail` stay, ADR 0017 and ADR
+  0018 stay untouched, ROADMAP is left to a later docs PR, and the hypothesis lives only in this ADR.
+  -- prose-only: measured force-gate reading and closing disposition; reported, not asserted in CI
+
+Round-13 commands (each run from the repository root; the solves are env-gated):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_open_boundary.py build --tag B0 --out build/team20-round13/team20-field-3000at-b0.json
+env -u PYTHONPATH .venv/bin/python tools/team20_open_boundary.py build --tag B2 --out build/team20-round13/team20-field-3000at-b2.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_open_boundary.py sphere --out build/team20-round13/openboundary.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_open_boundary.py iterate --tag B0 --case build/team20-round13/team20-field-3000at-b0.json --out build/team20-round13/openboundary.json --max-outer 6 --rel-tol 1e-3 --force-tol 0.01 --max-iterations 40
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_open_boundary.py iterate --tag B2 --case build/team20-round13/team20-field-3000at-b2.json --out build/team20-round13/openboundary.json --max-outer 6 --rel-tol 1e-3 --force-tol 0.01 --max-iterations 40
+env -u PYTHONPATH .venv/bin/python tools/team20_open_boundary.py analyse --records build/team20-round13/openboundary.json
+```
+
+All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5 and the 40-iteration cap.
+
 ## Consequences
 
 - Rounds 2 to 12 establish that the TEAM 20 force does not converge in this model family.
@@ -1621,10 +1887,18 @@ the unchanged pinned image.
   45.87 % above 54.4 N, so truncation is one common-mode contributor and not the whole offset.
   Round 12 is the TEAM 20 open-boundary measurement ADR 0017's deferral required; it does not
   test or justify an asymptotic BC, and ADR 0018's pinned text is untouched.
+- Round 13 imposed the assembly's own dipole field on the outer boundary and iterated to a
+  force-converged fixed point. The literal pre-declared rule fires "The asymptotic boundary works
+  on TEAM 20" on the ABC box spread (0.0995 % force, 0.0039 % field against the round-12 tree
+  Dirichlet 25.3194 % / 18.1680 %), but the collapse is dominated by the gauge change: the
+  Lagrange-gauge Dirichlet spread alone is 0.1495 % / 0.0069 %, the gauge shift moves the B0 force by
+  37.33 %, and the converged force is 106.070746 N, 94.98 % above 54.4 N. The shipped tree baseline
+  is not 180-degree symmetric because the coil current is not divergence-free in the shipped deck.
 - The force gate stays open and the strict `xfail` stays with it. The shipped geometry, both
-  gates, the strict `xfail` and all recorded numbers are unchanged. A converged open boundary or
-  an asymptotic boundary condition remains the next lever, or stopping on the written limit.
-  `src/magwave/engines/elmer/force.py`, the mesher default path, the geometry and the 27
-  benchmarks are unchanged by this ADR; the round-11 and round-12 tools and the round-2 mesher
+  gates, the strict `xfail` and all recorded numbers are unchanged. Round 13 tested the asymptotic
+  (dipole-matched) outer boundary and measured a Lagrange-gauge spread collapse confounded with the
+  tree-to-Lagrange gauge change; the force sits 94.98 % above 54.4 N, so the force gate stays open.
+  `src/magwave/engines/elmer/force.py`, the mesher default path, the geometry and the 27 benchmarks
+  are unchanged by this ADR; the round-11, round-12 and round-13 tools and the round-2 mesher
   control are opt-in.
 
