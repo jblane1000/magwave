@@ -760,6 +760,30 @@ def test_format_record_block_and_ceiling_record() -> None:
     assert "CEILING (wall_cap_5400s)" in ceiling
     assert "n/a" in ceiling
 
+    solver_reason = (
+        "linear_solver_failed: ** ERROR RETURN ** FROM DMUMPS INFO(1)= -13 (INFO(2)= -4211)"
+    )
+    solver_ceiling = gl.format_record_block(
+        {
+            "study": gl.STUDY,
+            "tag": "r3",
+            "gauge": "lagrange",
+            "piola": False,
+            "converged": False,
+            "iterations": 1,
+            "final_relative_residual": None,
+            "wall_cap_s": 5400.0,
+            "ceiling_reason": solver_reason,
+            **gl._ceiling_null_fields(),
+        }
+    )
+    assert f"CEILING ({solver_reason})" in solver_ceiling
+    assert "converged=False" in solver_ceiling
+    assert "residual=n/a" in solver_ceiling
+    assert "pole_exact_bz            : n/a" in solver_ceiling
+    assert "Fz=n/a N" in solver_ceiling
+    assert "loop_current_a           : n/a A [n/a]" in solver_ceiling
+
 
 # ------------------------------------------------ 11. analyse full & partial
 
@@ -989,6 +1013,7 @@ def test_run_rung_r0_records_pin_fields(
         return subprocess.CompletedProcess(cmd, 0, stdout="SOLVED_RC=0\n", stderr="")
 
     zeros = np.zeros((1, 3), dtype=float)
+    b_nonzero = np.array([[0.0, 0.0, -1.75]], dtype=float)
     ref = gl.ROUND14_B0_LAGRANGE_REF
     monkeypatch.setattr(gl.subprocess, "run", _fake_solve)
     monkeypatch.setattr(
@@ -997,7 +1022,7 @@ def test_run_rung_r0_records_pin_fields(
         lambda _p: (
             zeros,
             {
-                "magnetic flux density": zeros,
+                "magnetic flux density": b_nonzero,
                 "magnetic field strength": zeros,
                 "nodal force": zeros,
             },
@@ -1153,3 +1178,265 @@ def test_cli_paths_and_errors(tmp_path: Path) -> None:
 def test_shipped_example_bytes_unchanged() -> None:
     """Shipped TEAM 20 example JSON remains byte-identical."""
     assert SHIPPED_PATH.read_bytes() == SHIPPED_SNAPSHOT
+
+
+# ------------------------------------------------ 15. solver failure & ceiling r3
+
+
+_DMUMPS_LOG_SNIPPET = (
+    "SolveLinearSystem: Serial linear System Solver: direct\n"
+    "DirectSolver: Using direct method: mumps\n"
+    " ** ERROR RETURN ** FROM DMUMPS INFO(1)=  -13\n"
+    " ** INFO(2)=           -4211\n"
+    " ** ERROR RETURN ** FROM DMUMPS INFO(1)=   -3\n"
+    " ** INFO(2)=               3\n"
+    "ComputeNorm: Computing norm of solution\n"
+    "ComputeChange: NS (ITER=1) (NRM,RELC): ( 0.0000000      0.0000000     ) :: mgdyn\n"
+)
+
+
+def test_solver_failure_from_log() -> None:
+    """solver_failure_from_log parses the first DMUMPS error return and rejects non-str."""
+    reason = gl.solver_failure_from_log(_DMUMPS_LOG_SNIPPET)
+    assert reason is not None
+    assert "\n" not in reason
+    for token in ("linear_solver_failed", "DMUMPS", "INFO(1)=", "-13", "INFO(2)=", "-4211"):
+        assert token in reason
+    assert "INFO(1)= -3" not in reason
+    assert "(INFO(2)= 3)" not in reason
+
+    no_info2 = gl.solver_failure_from_log(
+        " ** ERROR RETURN ** FROM DMUMPS INFO(1)=  -10\nComputeNorm: done\n"
+    )
+    assert no_info2 == "linear_solver_failed: ** ERROR RETURN ** FROM DMUMPS INFO(1)= -10"
+
+    assert gl.solver_failure_from_log("MAIN: ElmerSolver version 9.0\n") is None
+    assert gl.solver_failure_from_log("") is None
+
+    for bad in (None, 123, b"bytes"):
+        with pytest.raises(ValueError, match="log_text must be a str"):
+            gl.solver_failure_from_log(bad)  # type: ignore[arg-type]
+
+
+def test_is_null_field() -> None:
+    """is_null_field detects all-zero nodal B arrays and rejects invalid inputs."""
+    assert gl.is_null_field(np.zeros((4, 3), dtype=float)) is True
+    assert gl.is_null_field(np.zeros((2, 2, 2, 3), dtype=float)) is True
+
+    nonzero = np.zeros((4, 3), dtype=float)
+    nonzero[2, 1] = 1e-18
+    assert gl.is_null_field(nonzero) is False
+
+    nan_arr = np.zeros((4, 3), dtype=float)
+    nan_arr[0, 2] = float("nan")
+    with pytest.raises(ValueError, match="non-finite"):
+        gl.is_null_field(nan_arr)
+
+    inf_arr = np.zeros((4, 3), dtype=float)
+    inf_arr[1, 0] = float("inf")
+    with pytest.raises(ValueError, match="non-finite"):
+        gl.is_null_field(inf_arr)
+
+    with pytest.raises(ValueError, match="non-empty"):
+        gl.is_null_field(np.zeros((0, 3), dtype=float))
+
+    with pytest.raises(ValueError, match="shape"):
+        gl.is_null_field(np.zeros((4, 2), dtype=float))
+
+
+def test_run_rung_solver_failure_and_zero_field_ceilings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """returncode=0 with DMUMPS error or all-zero B records a ceiling, never converged."""
+    case_path = tmp_path / "r0-case.json"
+    gl.write_gauge_case(rung="r0", out_path=case_path)
+    out_records = tmp_path / "records.json"
+
+    monkeypatch.setenv("MAGWAVE_TEAM20_SOLVE", "1")
+    monkeypatch.setattr(gl, "ensure_docker_image", lambda *_a, **_kw: None)
+    monkeypatch.setattr(gl, "image_digest", lambda *_a, **_kw: "sha256:fake")
+
+    # Case 1: DMUMPS error with returncode=0 and a VTU present.
+    def _fake_mumps_fail(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        wd = Path(cmd[cmd.index("-v") + 1].split(":", 1)[0])
+        (wd / "solve.log").write_text(_DMUMPS_LOG_SNIPPET, encoding="utf-8")
+        (wd / "result.vtu").write_bytes(b"stub")
+        return subprocess.CompletedProcess(cmd, 0, stdout="SOLVED_RC=0\n", stderr="")
+
+    monkeypatch.setattr(gl.subprocess, "run", _fake_mumps_fail)
+    monkeypatch.setattr(
+        gl,
+        "read_nodal_vectors",
+        lambda _p: (_ for _ in ()).throw(AssertionError("must not read VTU after solver failure")),
+    )
+    assert gl.run_rung(rung="r0", out_path=out_records, case_path=case_path) == 0
+    recs = json.loads(out_records.read_text(encoding="utf-8"))
+    rec_mumps = recs[-1]
+    assert rec_mumps["converged"] is False
+    assert rec_mumps["returncode"] == 0
+    assert rec_mumps["iterations"] == 1
+    assert rec_mumps["final_relative_residual"] is None
+    for token in ("linear_solver_failed", "DMUMPS", "-13", "-4211"):
+        assert token in rec_mumps["ceiling_reason"]
+    for key in gl._ceiling_null_fields():
+        assert rec_mumps[key] is None
+    out_mumps = capsys.readouterr().out
+    assert "converged=False" in out_mumps
+    assert "converged=True" not in out_mumps
+    assert "CEILING (linear_solver_failed:" in out_mumps
+
+    # Case 2: Clean log with returncode=0, VTU with all-zero magnetic flux density.
+    def _fake_zero_b_solve(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        wd = Path(cmd[cmd.index("-v") + 1].split(":", 1)[0])
+        (wd / "solve.log").write_text(
+            "MAIN: ElmerSolver finite element software, version: 9.0\n"
+            "ComputeChange: NS (ITER=1) (NRM,RELC): ( 0.0 0.0 ) :: mgdyn\n",
+            encoding="utf-8",
+        )
+        (wd / "result.vtu").write_bytes(b"stub")
+        return subprocess.CompletedProcess(cmd, 0, stdout="SOLVED_RC=0\n", stderr="")
+
+    zeros = np.zeros((4, 3), dtype=float)
+    monkeypatch.setattr(gl.subprocess, "run", _fake_zero_b_solve)
+    monkeypatch.setattr(
+        gl,
+        "read_nodal_vectors",
+        lambda _p: (
+            zeros,
+            {
+                "magnetic flux density": zeros,
+                "magnetic field strength": zeros,
+                "nodal force": zeros,
+            },
+        ),
+    )
+    assert gl.run_rung(rung="r0", out_path=out_records, case_path=case_path) == 0
+    recs = json.loads(out_records.read_text(encoding="utf-8"))
+    rec_zero = recs[-1]
+    assert rec_zero["converged"] is False
+    assert rec_zero["ceiling_reason"] == "zero_field_solution"
+    assert rec_zero["final_relative_residual"] is None
+    for key in gl._ceiling_null_fields():
+        assert rec_zero[key] is None
+    out_zero = capsys.readouterr().out
+    assert "CEILING (zero_field_solution)" in out_zero
+    assert "converged=True" not in out_zero
+
+
+def test_analyse_ceiling_r3_and_all_completed_paths() -> None:
+    """Ceiling r3 is reported honestly everywhere and never enters force/field/probe/symmetry."""
+    solver_reason = (
+        "linear_solver_failed: ** ERROR RETURN ** FROM DMUMPS INFO(1)= -13 (INFO(2)= -4211)"
+    )
+    r0 = _make_record(
+        rung="r0", maxwell_force_z=-82.42, pole_exact_bz=-1.768, p1_bz=-0.84, p2_bz=-0.63
+    )
+    r1 = _make_record(
+        rung="r1", maxwell_force_z=-70.0, pole_exact_bz=-1.760, p1_bz=-0.84, p2_bz=-0.63
+    )
+    r2 = _make_record(
+        rung="r2", maxwell_force_z=-84.6, pole_exact_bz=-1.755, p1_bz=-0.84, p2_bz=-0.63
+    )
+    r3_ceiling: dict[str, Any] = {
+        "study": gl.STUDY,
+        "kind": "team20",
+        "tag": "r3",
+        "rung": "r3",
+        "side_cell_mm": gl.LADDER_RUNGS["r3"]["side_cell_mm"],
+        "gap_layers": gl.LADDER_RUNGS["r3"]["gap_layers"],
+        "elements": gl.LADDER_RUNGS["r3"]["elements"],
+        "nodes": gl.LADDER_RUNGS["r3"]["nodes"],
+        "wall_time_s": 53.0,
+        "iterations": 1,
+        "final_relative_residual": None,
+        "converged": False,
+        "ceiling_reason": solver_reason,
+        **gl._ceiling_null_fields(),
+    }
+
+    assert gl.is_completed_rung(r2) is True
+    assert gl.is_completed_rung(r3_ceiling) is False
+    assert gl.is_completed_rung({**r2, "converged": False}) is False
+    assert gl.is_completed_rung({**r2, "maxwell_force_z": None}) is False
+
+    out = gl.analyse([r0, r1, r2, r3_ceiling])
+    assert f"CEILING RUNG: r3 ({solver_reason})" in out
+    assert f"MISSING RUNG for ratio/Richardson: r3 (CEILING: {solver_reason})" in out
+    assert "skipped (ceiling)" in out
+    assert "overall loop current check: PASS" in out
+    assert f"r3 symmetry not measured in the Lagrange gauge (CEILING: {solver_reason})" in out
+    assert "The gauge is not the cause" in out
+    assert "ratio=n/a" in out
+    assert "convergence ratio/Richardson not computable: r1,r2,r3 not all completed" in out
+    assert "2. Field: converges (r2=-1.755000 T" in out
+    assert "3. Probes (r2): match measurement" in out
+    assert solver_reason in out
+    assert "100.0000%" not in out
+
+    # Confirm r3 rows in ladder, contrast, field, and probe tables show n/a.
+    r3_rows = [line for line in out.splitlines() if line.startswith("| r3 |")]
+    assert len(r3_rows) == 5
+    for row in r3_rows:
+        assert "n/a" in row
+    assert r3_rows[1].endswith("| n/a | n/a | n/a |")
+    assert r3_rows[2].endswith("| n/a | n/a | n/a |")
+
+    v = gl.verdicts([r0, r1, r2, r3_ceiling])
+    exp_two_finest = abs(-84.6 - (-70.0)) / abs(-84.6)
+    assert v["gauge_cause"]["cause"] is False
+    assert v["gauge_cause"]["ratio"] is None
+    assert v["gauge_cause"]["est_gap"] is None
+    assert v["gauge_cause"]["est_side"] is None
+    assert v["gauge_cause"]["two_finest_rel"] == pytest.approx(exp_two_finest, rel=1e-12)
+    assert v["gauge_cause"]["ceiling_rungs"] == {"r3": solver_reason}
+    assert v["field"]["converges"] is True
+    assert v["field"]["rung"] == "r2"
+    assert v["field"]["bz_finest"] == pytest.approx(-1.755, abs=1e-12)
+    assert v["probes"]["probes_match"] is True
+    assert v["probes"]["rung"] == "r2"
+    assert v["symmetry"]["r3_symmetry_lost"] is None
+    assert v["symmetry"]["symmetry_holds_all_rungs"] is True
+
+    # Monotone <= 5% completed r0..r2 with ceiling r3 -> cause=True, ratio=None.
+    recs_mono_ceil = [
+        _make_record(rung="r0", maxwell_force_z=-86.0, pole_exact_bz=-1.75),
+        _make_record(rung="r1", maxwell_force_z=-83.0, pole_exact_bz=-1.75),
+        _make_record(rung="r2", maxwell_force_z=-80.0, pole_exact_bz=-1.75),
+        r3_ceiling,
+    ]
+    v_mono = gl.verdicts(recs_mono_ceil)
+    assert v_mono["gauge_cause"]["cause"] is True
+    assert v_mono["gauge_cause"]["ratio"] is None
+    assert v_mono["gauge_cause"]["two_finest_rel"] == pytest.approx(3.0 / 80.0, rel=1e-12)
+
+    # Zero pole_exact_bz must never be treated as a measured field.
+    v_zero_bz = gl.verdicts([_make_record(rung="r0", pole_exact_bz=0.0)])
+    assert v_zero_bz["field"]["converges"] is None
+    assert v_zero_bz["field"]["bz_finest"] is None
+
+    # All-completed r0..r3 path preserves cause/not-cause and symmetry verdicts.
+    recs_all_ok = [
+        _make_record(rung="r0", maxwell_force_z=-86.0, pole_exact_bz=-1.76),
+        _make_record(rung="r1", maxwell_force_z=-83.0, pole_exact_bz=-1.755),
+        _make_record(rung="r2", maxwell_force_z=-81.0, pole_exact_bz=-1.752),
+        _make_record(rung="r3", maxwell_force_z=-80.0, pole_exact_bz=-1.75),
+    ]
+    v_all_ok = gl.verdicts(recs_all_ok)
+    assert v_all_ok["gauge_cause"]["cause"] is True
+    assert v_all_ok["gauge_cause"]["ratio"] == pytest.approx(2.0, rel=1e-12)
+    assert v_all_ok["gauge_cause"]["ceiling_rungs"] == {}
+    assert v_all_ok["symmetry"]["r3_symmetry_lost"] is False
+
+    recs_all_bad = [
+        _make_record(rung="r0", maxwell_force_z=-82.6, pole_exact_bz=-1.77),
+        _make_record(rung="r1", maxwell_force_z=-70.0, pole_exact_bz=-1.84),
+        _make_record(rung="r2", maxwell_force_z=-85.0, pole_exact_bz=-1.88),
+        _make_record(
+            rung="r3", maxwell_force_z=-69.0, pole_exact_bz=-1.76, sym_mean=0.05, m_x=-3.7
+        ),
+    ]
+    v_all_bad = gl.verdicts(recs_all_bad)
+    assert v_all_bad["gauge_cause"]["cause"] is False
+    assert v_all_bad["symmetry"]["r3_symmetry_lost"] is True

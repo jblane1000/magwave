@@ -417,6 +417,47 @@ def evaluate_quadrature_sweep(
     return entries, entry_9x5
 
 
+_INFO2_LINE_RE = re.compile(r"^\s*\*\*\s*INFO\(2\)\s*=\s*([+-]?\d+)\s*$")
+
+
+def solver_failure_from_log(log_text: str) -> str | None:
+    """Return a single-line reason if ``log_text`` reports a linear solver error return."""
+    if not isinstance(log_text, str):
+        raise ValueError(f"log_text must be a str, got {type(log_text).__name__}")
+    lines = log_text.splitlines()
+    for idx, line in enumerate(lines):
+        if "** ERROR RETURN ** FROM" not in line:
+            continue
+        first = " ".join(line.split())
+        info2: str | None = None
+        for nxt in lines[idx + 1 :]:
+            if not nxt.strip():
+                continue
+            match = _INFO2_LINE_RE.match(nxt)
+            if match is not None:
+                info2 = match.group(1)
+            break
+        if info2 is not None:
+            return f"linear_solver_failed: {first} (INFO(2)= {info2})"
+        return f"linear_solver_failed: {first}"
+    return None
+
+
+def is_null_field(b_nodal: Any) -> bool:
+    """Return True when the nodal magnetic flux density array is identically zero."""
+    try:
+        arr = np.asarray(b_nodal, dtype=np.float64)
+    except TypeError as exc:
+        raise ValueError(f"b_nodal must be numeric array-like: {exc}") from exc
+    if arr.ndim not in (2, 4) or arr.shape[-1] != 3:
+        raise ValueError(f"b_nodal must have shape (n, 3) or (nx, ny, nz, 3), got {arr.shape}")
+    if arr.size == 0:
+        raise ValueError("b_nodal must be non-empty")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("b_nodal contains non-finite values")
+    return bool(np.max(np.abs(arr)) == 0.0)
+
+
 def _docker_run_cmd(workdir: Path, image: str, script: str, container_name: str) -> list[str]:
     cmd = list(cc._docker_run_cmd(workdir, image, script))
     rm_idx = cmd.index("--rm")
@@ -662,6 +703,27 @@ def run_rung(
             )
             relc_history = cc._parse_relc_history(log_text)
 
+            solver_failure = solver_failure_from_log(log_text)
+            if solver_failure is not None:
+                ceiling_rec = _base_record(
+                    validated=validated,
+                    max_iterations=max_iterations,
+                    wall_cap_s=cap_s,
+                    ceiling_reason=solver_failure,
+                    digest=digest,
+                    solver_version=solver_version,
+                    wall_time_s=wall_time_s,
+                    returncode=proc.returncode,
+                    nl_converged=False,
+                    nl_iters=nl_iters,
+                    nl_final_res=None,
+                    relc_history=relc_history,
+                )
+                ceiling_rec.update(_ceiling_null_fields())
+                round3._append_record(out_path, ceiling_rec)
+                print(format_record_block(ceiling_rec))
+                return 0
+
             vtu_path = workdir / "result.vtu"
             is_nl_abort = proc.returncode != 0 and (
                 "nonlinear iteration did not converge" in log_text.lower()
@@ -714,6 +776,25 @@ def run_rung(
                     )
 
             b_nodal = vectors["magnetic flux density"]
+            if is_null_field(b_nodal):
+                ceiling_rec = _base_record(
+                    validated=validated,
+                    max_iterations=max_iterations,
+                    wall_cap_s=cap_s,
+                    ceiling_reason="zero_field_solution",
+                    digest=digest,
+                    solver_version=solver_version,
+                    wall_time_s=wall_time_s,
+                    returncode=proc.returncode,
+                    nl_converged=False,
+                    nl_iters=nl_iters,
+                    nl_final_res=None,
+                    relc_history=relc_history,
+                )
+                ceiling_rec.update(_ceiling_null_fields())
+                round3._append_record(out_path, ceiling_rec)
+                print(format_record_block(ceiling_rec))
+                return 0
             h_nodal = vectors["magnetic field strength"]
             nodal_force = vectors["nodal force"]
             axis_lines = mesh_info["axis_lines"]
@@ -845,6 +926,26 @@ probe_evaluation = cl.probe_evaluation
 check_loop_current = cl.check_loop_current
 
 
+def is_completed_rung(record: Mapping[str, Any] | None) -> bool:
+    """Return True when ``record`` represents a completed, non-ceiling solve."""
+    if record is None or not isinstance(record, Mapping):
+        return False
+    if record.get("ceiling_reason"):
+        return False
+    if record.get("converged") is False:
+        return False
+    return cl._finite_number(record.get("maxwell_force_z")) is not None
+
+
+def _ceiling_label(record: Mapping[str, Any]) -> str:
+    reason = record.get("ceiling_reason")
+    if reason:
+        return str(reason)
+    if record.get("converged") is False:
+        return "not_converged"
+    return "incomplete"
+
+
 def _latest_by_rung(records: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     latest: dict[str, Mapping[str, Any]] = {}
     for rec in records:
@@ -950,12 +1051,17 @@ def tree_lagrange_contrast(records: Sequence[Mapping[str, Any]]) -> dict[str, An
     """Compare Lagrange records against the round-15 tree-gauge ladder record per rung."""
     latest = _latest_by_rung(records)
     present_rungs = [r for r in RUNG_ORDER if r in latest]
+    completed_rungs = [r for r in present_rungs if is_completed_rung(latest[r])]
+    ceiling_rungs = {
+        r: _ceiling_label(latest[r]) for r in present_rungs if not is_completed_rung(latest[r])
+    }
     lines: list[str] = []
 
     if not present_rungs:
         lines.append("MISSING RUNG: no round-16 records present for tree-vs-Lagrange contrast.")
         return {
             "per_rung": {},
+            "ceiling_rungs": {},
             "force_rel_grows": None,
             "field_rel_grows": None,
             "lines": lines,
@@ -979,9 +1085,27 @@ def tree_lagrange_contrast(records: Sequence[Mapping[str, Any]]) -> dict[str, An
         rec = latest[rung]
         ref = ROUND15_TREE_REF[rung]
         fz_t = float(ref["maxwell_force_z"])
-        fz_l = cl._finite_number(rec.get("maxwell_force_z"))
         pole_t = float(ref["pole_exact_bz"])
-        pole_l = cl._finite_number(rec.get("pole_exact_bz"))
+        if rung not in completed_rungs:
+            per_rung[rung] = {
+                "tree_fz": fz_t,
+                "lagrange_fz": None,
+                "force_diff_n": None,
+                "force_rel": None,
+                "tree_pole_bz": pole_t,
+                "lagrange_pole_bz": None,
+                "field_diff_t": None,
+                "field_rel": None,
+                "ceiling_reason": ceiling_rungs[rung],
+            }
+            lines.append(
+                f"| {rung} | {fz_t:+.6f} | n/a | n/a | n/a | {pole_t:+.6f} | n/a | n/a | n/a |"
+            )
+            continue
+
+        fz_l = cl._finite_number(rec.get("maxwell_force_z"))
+        pole_l_raw = cl._finite_number(rec.get("pole_exact_bz"))
+        pole_l = None if (pole_l_raw is None or pole_l_raw == 0.0) else pole_l_raw
 
         fz_diff = (fz_l - fz_t) if fz_l is not None else None
         force_rel = (abs(abs(fz_l) - abs(fz_t)) / abs(fz_t)) if fz_l is not None else None
@@ -1005,15 +1129,22 @@ def tree_lagrange_contrast(records: Sequence[Mapping[str, Any]]) -> dict[str, An
             f"{_fmt_opt_float(pole_diff, '+.6f')} | {_fmt_opt_pct(field_rel)} |"
         )
 
+    for rung, reason in ceiling_rungs.items():
+        lines.append(f"CEILING: {rung} ({reason}) — excluded from numeric contrast and trend")
+
     finer_force = [
-        r for r in ("r1", "r2", "r3") if r in per_rung and per_rung[r]["force_rel"] is not None
+        r
+        for r in ("r1", "r2", "r3")
+        if r in completed_rungs and per_rung[r]["force_rel"] is not None
     ]
     finer_field = [
-        r for r in ("r1", "r2", "r3") if r in per_rung and per_rung[r]["field_rel"] is not None
+        r
+        for r in ("r1", "r2", "r3")
+        if r in completed_rungs and per_rung[r]["field_rel"] is not None
     ]
 
     force_rel_grows: bool | None = None
-    if "r0" in per_rung and per_rung["r0"]["force_rel"] is not None and finer_force:
+    if "r0" in completed_rungs and per_rung["r0"]["force_rel"] is not None and finer_force:
         finest_f = finer_force[-1]
         force_rel_grows = bool(per_rung[finest_f]["force_rel"] > per_rung["r0"]["force_rel"])
         lines.append(
@@ -1024,7 +1155,7 @@ def tree_lagrange_contrast(records: Sequence[Mapping[str, Any]]) -> dict[str, An
         )
 
     field_rel_grows: bool | None = None
-    if "r0" in per_rung and per_rung["r0"]["field_rel"] is not None and finer_field:
+    if "r0" in completed_rungs and per_rung["r0"]["field_rel"] is not None and finer_field:
         finest_b = finer_field[-1]
         field_rel_grows = bool(per_rung[finest_b]["field_rel"] > per_rung["r0"]["field_rel"])
         lines.append(
@@ -1044,6 +1175,14 @@ def tree_lagrange_contrast(records: Sequence[Mapping[str, Any]]) -> dict[str, An
     for rung in present_rungs:
         rec = latest[rung]
         ref = ROUND15_TREE_REF[rung]
+        if rung not in completed_rungs:
+            lines.append(
+                f"| {rung} | "
+                f"{_fmt_opt_float(ref.get('symmetry_mean_abs_bx_plus_mirror_t'), '.6e')} | "
+                f"{_fmt_opt_float(ref.get('symmetry_max_abs_bx_plus_mirror_t'), '.6e')} | "
+                f"{_fmt_opt_float(ref.get('m_x'), '+.6e')} | n/a | n/a | n/a |"
+            )
+            continue
         lines.append(
             f"| {rung} | "
             f"{_fmt_opt_float(ref.get('symmetry_mean_abs_bx_plus_mirror_t'), '.6e')} | "
@@ -1053,7 +1192,14 @@ def tree_lagrange_contrast(records: Sequence[Mapping[str, Any]]) -> dict[str, An
             f"{_fmt_opt_float(rec.get('symmetry_max_abs_bx_plus_mirror_t'), '.6e')} | "
             f"{_fmt_opt_float(_extract_mx(rec), '+.6e')} |"
         )
-    if "r3" not in latest:
+    if "r3" in ceiling_rungs:
+        lines.append(
+            f"Tree r3 reference: sym mean = {ROUND15_TREE_SUMMARY['r3_sym_mean_t']:.6e} T, "
+            f"sym max = {ROUND15_TREE_SUMMARY['r3_sym_max_t']:.6f} T, "
+            f"m_x = {ROUND15_TREE_SUMMARY['r3_m_x']:+.6f} A m^2 "
+            f"(Lagrange r3 CEILING: {ceiling_rungs['r3']})"
+        )
+    elif "r3" not in latest:
         lines.append(
             f"Tree r3 reference: sym mean = {ROUND15_TREE_SUMMARY['r3_sym_mean_t']:.6e} T, "
             f"sym max = {ROUND15_TREE_SUMMARY['r3_sym_max_t']:.6f} T, "
@@ -1062,6 +1208,7 @@ def tree_lagrange_contrast(records: Sequence[Mapping[str, Any]]) -> dict[str, An
 
     return {
         "per_rung": per_rung,
+        "ceiling_rungs": ceiling_rungs,
         "force_rel_grows": force_rel_grows,
         "field_rel_grows": field_rel_grows,
         "lines": lines,
@@ -1206,6 +1353,10 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     latest = _latest_by_rung(records)
     present_rungs = [r for r in RUNG_ORDER if r in latest]
     missing_rungs = [r for r in RUNG_ORDER if r not in latest]
+    completed_rungs = [r for r in present_rungs if is_completed_rung(latest[r])]
+    ceiling_rungs = {
+        r: _ceiling_label(latest[r]) for r in present_rungs if not is_completed_rung(latest[r])
+    }
     lines: list[str] = []
 
     if missing_rungs:
@@ -1228,12 +1379,19 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         rec = latest[rung]
         side_mm = cl._finite_number(rec.get("side_cell_mm"))
         side_s = "shipped" if side_mm is None else f"{side_mm:.4f}"
-        ceiling_reason = rec.get("ceiling_reason")
-        if ceiling_reason:
-            if str(ceiling_reason).startswith("wall_cap"):
-                ceiling_notes.append(f"  {rung}: CEILING (wall cap: {ceiling_reason})")
-            else:
-                ceiling_notes.append(f"  {rung}: CEILING ({ceiling_reason})")
+        if rung in ceiling_rungs:
+            reason = ceiling_rungs[rung]
+            ceiling_notes.append(f"CEILING RUNG: {rung} ({reason})")
+            na_cols = " | ".join(["n/a"] * 20)
+            lines.append(
+                f"| {rung} | {side_s} | {_fmt_opt_int(rec.get('gap_layers'))} | "
+                f"{_fmt_opt_int(rec.get('elements'))} | {_fmt_opt_int(rec.get('nodes'))} | "
+                f"{_fmt_opt_float(rec.get('wall_time_s'), '.2f')} | "
+                f"{_fmt_opt_int(rec.get('iterations'))} | "
+                f"{_fmt_opt_float(rec.get('final_relative_residual'), '.3e')} | "
+                f"{rec.get('converged', 'n/a')} | {na_cols} |"
+            )
+            continue
         lines.append(
             f"| {rung} | {side_s} | {_fmt_opt_int(rec.get('gap_layers'))} | "
             f"{_fmt_opt_int(rec.get('elements'))} | {_fmt_opt_int(rec.get('nodes'))} | "
@@ -1268,7 +1426,7 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     # Per-face Maxwell breakdown for all four RECORD_QUADRATURE_LIST pairs
     lines.extend(["", "#### Maxwell per-face breakdown"])
     face_cols: list[tuple[str, tuple[int, int], Mapping[str, Any] | None]] = []
-    for rung in present_rungs:
+    for rung in completed_rungs:
         rec = latest[rung]
         smap = _sweep_map(rec)
         for pair in RECORD_QUADRATURE_LIST:
@@ -1305,16 +1463,28 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     r_h_gap = (CLEARANCE_MM / 5.0) / (CLEARANCE_MM / 7.0)
     r_h_side = 1.1666666666666667 / 0.7777777777777778
 
-    ladder_fz_seq: list[float] = []
-    for rung in present_rungs:
+    completed_fz_pairs: list[tuple[str, float]] = []
+    for rung in completed_rungs:
         fz = cl._finite_number(latest[rung].get("maxwell_force_z"))
         if fz is not None:
-            ladder_fz_seq.append(fz)
-    ladder_monotone = is_monotone(ladder_fz_seq) if len(ladder_fz_seq) >= 2 else False
+            completed_fz_pairs.append((rung, fz))
+    ladder_monotone = (
+        is_monotone([fz for _r, fz in completed_fz_pairs])
+        if len(completed_fz_pairs) >= 2
+        else False
+    )
+    finest_completed_rung = completed_fz_pairs[-1][0] if completed_fz_pairs else None
+    finest_completed_fz = completed_fz_pairs[-1][1] if completed_fz_pairs else None
+    prev_finest_completed_rung = completed_fz_pairs[-2][0] if len(completed_fz_pairs) >= 2 else None
+    prev_finest_completed_fz = completed_fz_pairs[-2][1] if len(completed_fz_pairs) >= 2 else None
 
-    f1 = cl._finite_number(latest["r1"].get("maxwell_force_z")) if "r1" in latest else None
-    f2 = cl._finite_number(latest["r2"].get("maxwell_force_z")) if "r2" in latest else None
-    f3 = cl._finite_number(latest["r3"].get("maxwell_force_z")) if "r3" in latest else None
+    f1 = cl._finite_number(latest["r1"].get("maxwell_force_z")) if "r1" in completed_rungs else None
+    f2 = cl._finite_number(latest["r2"].get("maxwell_force_z")) if "r2" in completed_rungs else None
+    f3 = cl._finite_number(latest["r3"].get("maxwell_force_z")) if "r3" in completed_rungs else None
+    completed_r13_items = [
+        (tag, val) for tag, val in (("r1", f1), ("r2", f2), ("r3", f3)) if val is not None
+    ]
+    completed_r13_tags = [tag for tag, _val in completed_r13_items]
 
     ratio: float | None = None
     two_finest_rel: float | None = None
@@ -1358,11 +1528,32 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         lines.extend(est_gap["lines"])
         lines.extend(est_side["lines"])
     else:
-        missing_f = [tag for tag, val in (("r1", f1), ("r2", f2), ("r3", f3)) if val is None]
-        lines.append(f"MISSING RUNG for ratio/Richardson: {', '.join(missing_f)}")
-        if f2 is not None and f3 is not None and abs(f3) > 0.0:
-            two_finest_rel = abs(f2 - f3) / abs(f3)
-            lines.append(f"two_finest_rel (r2 vs r3) = {two_finest_rel * 100.0:.4f}%")
+        missing_desc: list[str] = []
+        for tag, val in (("r1", f1), ("r2", f2), ("r3", f3)):
+            if val is not None:
+                continue
+            if tag in ceiling_rungs:
+                missing_desc.append(f"{tag} (CEILING: {ceiling_rungs[tag]})")
+            else:
+                missing_desc.append(tag)
+        lines.append(f"MISSING RUNG for ratio/Richardson: {', '.join(missing_desc)}")
+        if len(completed_fz_pairs) >= 2:
+            prev_rung, f_prev = completed_fz_pairs[-2]
+            finest_rung, f_finest = completed_fz_pairs[-1]
+            two_finest_rel = abs(f_finest - f_prev) / abs(f_finest) if abs(f_finest) > 0.0 else None
+            lines.append(
+                f"ladder monotone = {ladder_monotone}; "
+                f"two_finest_rel ({prev_rung} vs {finest_rung}) = {_fmt_opt_pct(two_finest_rel)}"
+            )
+        if completed_r13_items:
+            vals = [v for _t, v in completed_r13_items]
+            mean_r13 = sum(vals) / len(vals)
+            spread_r1_r3_n = max(vals) - min(vals)
+            spread_r1_r3_rel = spread_r1_r3_n / abs(mean_r13) if abs(mean_r13) > 0.0 else None
+            lines.append(
+                f"spread({','.join(completed_r13_tags)}) = {spread_r1_r3_n:.6f} N "
+                f"({_fmt_opt_pct(spread_r1_r3_rel)} of mean)"
+            )
 
     # Field summary
     lines.extend(["", "#### Pole field per rung vs -1.75 T"])
@@ -1370,8 +1561,11 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     lines.append("| --- | ---: | ---: | ---: |")
     bz_values: dict[str, float] = {}
     for rung in present_rungs:
+        if rung not in completed_rungs:
+            lines.append(f"| {rung} | n/a | n/a | n/a |")
+            continue
         bz = cl._finite_number(latest[rung].get("pole_exact_bz"))
-        if bz is None:
+        if bz is None or bz == 0.0:
             lines.append(f"| {rung} | n/a | n/a | n/a |")
             continue
         bz_values[rung] = bz
@@ -1383,12 +1577,14 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
     field_spread: float | None = None
     field_max_dev: float | None = None
-    bz_finest = bz_values.get("r3")
+    bz_finest_rung = next((r for r in reversed(completed_rungs) if r in bz_values), None)
+    bz_finest = bz_values.get(bz_finest_rung) if bz_finest_rung is not None else None
     if bz_finest is not None and abs(bz_finest) > 0.0 and bz_values:
         all_bz = list(bz_values.values())
         field_spread = (max(all_bz) - min(all_bz)) / abs(bz_finest)
         field_max_dev = max(abs(v - bz_finest) for v in all_bz) / abs(bz_finest)
         lines.append(
+            f"finest completed rung = {bz_finest_rung}; "
             f"field_spread_about_finest = {field_spread * 100.0:.4f}%; "
             f"max_dev_from_finest = {field_max_dev * 100.0:.4f}%"
         )
@@ -1408,6 +1604,9 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     )
     lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for rung in present_rungs:
+        if rung not in completed_rungs:
+            lines.append(f"| {rung} | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |")
+            continue
         rec = latest[rung]
         pe = probe_evaluation(rec.get("probe_p1_bz"), rec.get("probe_p2_bz"))
         p1, p2 = pe["p1"], pe["p2"]
@@ -1425,13 +1624,27 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     # Loop current and divergence checks
     lines.extend(["", "#### Loop current (3000.0 +/- 1e-3 A) and divergence checks"])
     loop_results: dict[str, dict[str, Any]] = {}
-    all_loop_ok = bool(present_rungs)
+    completed_passed = 0
+    completed_failed = 0
     for rung in present_rungs:
         rec = latest[rung]
+        if rung not in completed_rungs:
+            reason = ceiling_rungs[rung]
+            loop_results[rung] = {
+                "value": None,
+                "valid": False,
+                "passed": None,
+                "skipped": True,
+                "ceiling_reason": reason,
+            }
+            lines.append(f"  {rung}: skipped (ceiling) [{reason}]")
+            continue
         lc = check_loop_current(rec.get("loop_current_a"))
         loop_results[rung] = lc
-        if not lc["passed"]:
-            all_loop_ok = False
+        if lc["passed"]:
+            completed_passed += 1
+        else:
+            completed_failed += 1
         status = "PASS" if lc["passed"] else "FAIL"
         lines.append(
             f"  {rung}: loop_current_a={_fmt_opt_float(lc['value'], '.6f')} A [{status}], "
@@ -1441,6 +1654,7 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             f"max|div*V|={_fmt_opt_float(rec.get('div_max_abs_cell_flux_a'), '.3f')} A, "
             f"face_jump_L1={_fmt_opt_float(rec.get('div_face_jump_l1_a'), '.3f')} A"
         )
+    all_loop_ok = completed_passed >= 1 and completed_failed == 0
     overall_loop = "PASS" if all_loop_ok else "FAIL"
     lines.append(f"  overall loop current check: {overall_loop}")
 
@@ -1448,6 +1662,14 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "latest": latest,
         "present_rungs": present_rungs,
         "missing_rungs": missing_rungs,
+        "completed_rungs": completed_rungs,
+        "ceiling_rungs": ceiling_rungs,
+        "completed_fz_pairs": completed_fz_pairs,
+        "finest_completed_rung": finest_completed_rung,
+        "finest_completed_fz": finest_completed_fz,
+        "prev_finest_completed_rung": prev_finest_completed_rung,
+        "prev_finest_completed_fz": prev_finest_completed_fz,
+        "completed_r13_tags": completed_r13_tags,
         "ladder_monotone": ladder_monotone,
         "f1": f1,
         "f2": f2,
@@ -1461,6 +1683,7 @@ def analyse_ladder(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "spread_r1_r3_n": spread_r1_r3_n,
         "spread_r1_r3_rel": spread_r1_r3_rel,
         "bz_values": bz_values,
+        "bz_finest_rung": bz_finest_rung,
         "bz_finest": bz_finest,
         "field_spread_about_finest": field_spread,
         "field_max_dev_from_finest": field_max_dev,
@@ -1474,7 +1697,9 @@ def verdicts(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Evaluate the pre-declared round-16 decision-rule clauses."""
     lad = analyse_ladder(records)
     latest = lad["latest"]
-    present_rungs: list[str] = lad["present_rungs"]
+    completed_rungs: list[str] = lad["completed_rungs"]
+    ceiling_rungs: dict[str, str] = lad["ceiling_rungs"]
+    ceiling_desc = ", ".join(f"{r}: {reason}" for r, reason in ceiling_rungs.items())
     lines: list[str] = [PREDECLARED_RULE_TEXT, ""]
 
     # 1. Gauge cause
@@ -1483,11 +1708,7 @@ def verdicts(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     two_finest_rel = lad["two_finest_rel"]
     est_gap = lad["est_gap"]
     est_side = lad["est_side"]
-    if f1 is None or f2 is None or f3 is None:
-        gauge_status = "missing_rung"
-        cause: bool | None = None
-        lines.append("1. Gauge cause: MISSING RUNG (need r1, r2, r3 maxwell_force_z)")
-    else:
+    if f1 is not None and f2 is not None and f3 is not None:
         p_gap = est_gap["p"] if (est_gap and est_gap["valid"]) else None
         p_side = est_side["p"] if (est_side and est_side["valid"]) else None
         order_ok = (
@@ -1497,7 +1718,7 @@ def verdicts(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             and ((p_gap is not None and p_gap >= 1.0) or (p_side is not None and p_side >= 1.0))
         )
         finest_ok = two_finest_rel is not None and two_finest_rel <= LADDER_FINEST_PAIR_TOL
-        cause = bool((lad["ladder_monotone"] or order_ok) and finest_ok)
+        cause: bool | None = bool((lad["ladder_monotone"] or order_ok) and finest_ok)
         ratio_s = "undef" if ratio is None else f"{ratio:.6f}"
         if cause:
             gauge_status = "tree_gauge_was_cause"
@@ -1523,14 +1744,61 @@ def verdicts(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 f"finest_pair_diff={finest_pair_diff:.6f} N "
                 f"[{_fmt_opt_pct(two_finest_rel)}], finest={f3:+.6f} N)"
             )
+    elif not ceiling_rungs:
+        gauge_status = "missing_rung"
+        cause = None
+        lines.append("1. Gauge cause: MISSING RUNG (need r1, r2, r3 maxwell_force_z)")
+    else:
+        monotone_completed = bool(lad["ladder_monotone"])
+        two_finest_completed_rel = two_finest_rel
+        ratio = None
+        est_gap = None
+        est_side = None
+        cause = bool(
+            monotone_completed
+            and two_finest_completed_rel is not None
+            and two_finest_completed_rel <= LADDER_FINEST_PAIR_TOL
+        )
+        finest_fz = lad["finest_completed_fz"]
+        prev_fz = lad["prev_finest_completed_fz"]
+        finest_pair_diff = (
+            abs(finest_fz - prev_fz) if (finest_fz is not None and prev_fz is not None) else None
+        )
+        finest_tag = lad["finest_completed_rung"] or "n/a"
+        r13_label = ",".join(lad["completed_r13_tags"]) if lad["completed_r13_tags"] else "none"
+        if cause:
+            gauge_status = "tree_gauge_was_cause"
+            lines.append(
+                f"1. Gauge cause: The tree gauge was the cause of the ladder non-convergence "
+                f"(ratio=n/a, monotone={monotone_completed}, "
+                f"two_finest_rel={_fmt_opt_pct(two_finest_completed_rel)}, "
+                f"finest({finest_tag})={_fmt_opt_float(finest_fz, '+.6f')} N; "
+                f"convergence ratio/Richardson not computable: r1,r2,r3 not all completed; "
+                f"ceiling: {ceiling_desc})"
+            )
+        else:
+            gauge_status = "not_the_cause"
+            lines.append(
+                f"1. Gauge cause: The gauge is not the cause "
+                f"(ratio=n/a, monotone={monotone_completed}, "
+                f"spread({r13_label})={_fmt_opt_float(lad['spread_r1_r3_n'], '.6f')} N "
+                f"[{_fmt_opt_pct(lad['spread_r1_r3_rel'])} of mean], "
+                f"finest_pair_diff={_fmt_opt_float(finest_pair_diff, '.6f')} N "
+                f"[{_fmt_opt_pct(two_finest_completed_rel)}], "
+                f"finest({finest_tag})={_fmt_opt_float(finest_fz, '+.6f')} N; "
+                f"convergence ratio/Richardson not computable: r1,r2,r3 not all completed; "
+                f"ceiling: {ceiling_desc})"
+            )
 
     # 2. Field
+    bz_finest_rung = lad["bz_finest_rung"]
     bz_finest = lad["bz_finest"]
     field_spread = lad["field_spread_about_finest"]
-    if bz_finest is None or field_spread is None:
+    if bz_finest is None or bz_finest == 0.0 or bz_finest_rung is None or field_spread is None:
         field_status = "missing_rung"
         field_converges: bool | None = None
-        lines.append("2. Field: MISSING RUNG (need r3 pole_exact_bz)")
+        ceiling_suffix = f" (ceiling: {ceiling_desc})" if ceiling_rungs else ""
+        lines.append(f"2. Field: MISSING RUNG (no completed pole_exact_bz){ceiling_suffix}")
     else:
         finest_in_band = FIELD_BAND_T[0] <= bz_finest <= FIELD_BAND_T[1]
         spread_ok = field_spread <= FIELD_SPREAD_TOL
@@ -1541,48 +1809,55 @@ def verdicts(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             f"{r}={bz:+.6f} T ({abs(bz - MEASURED_POLE_BZ) / abs(MEASURED_POLE_BZ) * 100.0:.4f}%)"
             for r, bz in lad["bz_values"].items()
         )
+        ceiling_suffix = f"; ceiling: {ceiling_desc}" if ceiling_rungs else ""
         lines.append(
             f"2. Field: {'converges' if field_converges else 'not converged'} "
-            f"(r3={bz_finest:+.6f} T, rel_err={finest_rel * 100.0:.4f}% vs 4.5%, "
-            f"spread_about_finest={field_spread * 100.0:.4f}% vs 5.0%; {per_rung_bz})"
+            f"({bz_finest_rung}={bz_finest:+.6f} T, rel_err={finest_rel * 100.0:.4f}% vs 4.5%, "
+            f"spread_about_finest={field_spread * 100.0:.4f}% vs 5.0%; {per_rung_bz}"
+            f"{ceiling_suffix})"
         )
 
     # 3. Probes
     probe_rec = next(
         (
             latest[r]
-            for r in reversed(RUNG_ORDER)
-            if r in latest
-            and cl._finite_number(latest[r].get("probe_p1_bz")) is not None
+            for r in reversed(completed_rungs)
+            if cl._finite_number(latest[r].get("probe_p1_bz")) is not None
             and cl._finite_number(latest[r].get("probe_p2_bz")) is not None
         ),
         None,
     )
+    p_tag: str | None = None
     if probe_rec is None:
         probe_status = "missing_rung"
         probes_match: bool | None = None
         probe_eval: dict[str, Any] | None = None
-        lines.append("3. Probes: MISSING RUNG (need finite probe_p1_bz and probe_p2_bz)")
+        ceiling_suffix = f" (ceiling: {ceiling_desc})" if ceiling_rungs else ""
+        lines.append(
+            f"3. Probes: MISSING RUNG (need finite probe_p1_bz and probe_p2_bz){ceiling_suffix}"
+        )
     else:
         probe_eval = probe_evaluation(probe_rec.get("probe_p1_bz"), probe_rec.get("probe_p2_bz"))
         probes_match = bool(probe_eval["matches"])
         probe_status = "matches" if probes_match else "does_not_match"
         p1, p2 = probe_eval["p1"], probe_eval["p2"]
-        p_tag = probe_rec.get("tag") or probe_rec.get("rung")
+        p_tag = str(probe_rec.get("tag") or probe_rec.get("rung"))
+        ceiling_suffix = f"; ceiling: {ceiling_desc}" if ceiling_rungs else ""
         lines.append(
-            f"3. Probes ({p_tag}): {'match measurement' if probes_match else 'do not match measurement'} "
+            f"3. Probes ({p_tag}): "
+            f"{'match measurement' if probes_match else 'do not match measurement'} "
             f"(P1: Bz={p1['value']:+.6f} T, |Bz|={p1['magnitude']:.6f} T, "
             f"dev={p1['signed_deviation']:+.6f} T [{p1['rel_signed_deviation'] * 100.0:+.4f}% "
             f"vs 0.84 T]; P2: Bz={p2['value']:+.6f} T, |Bz|={p2['magnitude']:.6f} T, "
             f"dev={p2['signed_deviation']:+.6f} T [{p2['rel_signed_deviation'] * 100.0:+.4f}% "
-            f"vs 0.63 T])"
+            f"vs 0.63 T]{ceiling_suffix})"
         )
 
     # 4. Symmetry
     per_rung_sym: dict[str, dict[str, Any]] = {}
     per_rung_ok: dict[str, bool] = {}
     sym_details: list[str] = []
-    for rung in present_rungs:
+    for rung in completed_rungs:
         rec = latest[rung]
         s_mean = cl._finite_number(rec.get("symmetry_mean_abs_bx_plus_mirror_t"))
         s_max = cl._finite_number(rec.get("symmetry_max_abs_bx_plus_mirror_t"))
@@ -1599,24 +1874,37 @@ def verdicts(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             f"m_x={_fmt_opt_float(mx, '+.3e')} A m^2 [{'OK' if ok else 'LOST'}]"
         )
 
-    if not present_rungs:
+    if not completed_rungs:
         symmetry_status = "missing_rung"
         symmetry_holds_all_rungs: bool | None = None
-        r3_symmetry_lost = False
-        lines.append("4. Symmetry: MISSING RUNG (no records present)")
+        r3_symmetry_lost: bool | None = None if "r3" in ceiling_rungs else False
+        ceiling_suffix = f" (ceiling: {ceiling_desc})" if ceiling_rungs else ""
+        lines.append(f"4. Symmetry: MISSING RUNG (no completed records present){ceiling_suffix}")
     else:
         symmetry_holds_all_rungs = all(per_rung_ok.values())
-        r3_symmetry_lost = bool("r3" in per_rung_ok and not per_rung_ok["r3"])
-        finest_sym_rung = present_rungs[-1]
-        if not per_rung_ok[finest_sym_rung]:
-            symmetry_status = "lost"
-            note = "symmetry loss is not the gauge"
-        elif per_rung_ok.get("r3"):
+        finest_sym_rung = completed_rungs[-1]
+        if "r3" in ceiling_rungs:
+            r3_symmetry_lost = None
             symmetry_status = "holds" if symmetry_holds_all_rungs else "partial"
-            note = "tree-gauge r3 symmetry loss is gauge-specific"
+            note = (
+                f"r3 symmetry not measured in the Lagrange gauge (CEILING: {ceiling_rungs['r3']})"
+            )
+        elif "r3" in per_rung_ok:
+            r3_symmetry_lost = bool(not per_rung_ok["r3"])
+            if not per_rung_ok[finest_sym_rung]:
+                symmetry_status = "lost"
+                note = "symmetry loss is not the gauge"
+            else:
+                symmetry_status = "holds" if symmetry_holds_all_rungs else "partial"
+                note = "tree-gauge r3 symmetry loss is gauge-specific"
         else:
-            symmetry_status = "holds" if symmetry_holds_all_rungs else "partial"
-            note = "r3 not present"
+            r3_symmetry_lost = False
+            if not per_rung_ok[finest_sym_rung]:
+                symmetry_status = "lost"
+                note = "symmetry loss is not the gauge"
+            else:
+                symmetry_status = "holds" if symmetry_holds_all_rungs else "partial"
+                note = "r3 not present"
         lines.append(
             f"4. Symmetry: holds_all={symmetry_holds_all_rungs} "
             f"(tol mean <= {SYM_MACHINE_TOL_T:.1e} T, |m_x| <= {SYM_MX_MAX:.1f} A m^2) — {note} "
@@ -1632,16 +1920,20 @@ def verdicts(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "two_finest_rel": two_finest_rel,
             "est_gap": est_gap,
             "est_side": est_side,
+            "ceiling_rungs": dict(ceiling_rungs),
         },
         "field": {
             "status": field_status,
             "converges": field_converges,
+            "rung": bz_finest_rung,
             "bz_finest": bz_finest,
             "field_spread_about_finest": field_spread,
+            "ceiling_rungs": dict(ceiling_rungs),
         },
         "probes": {
             "status": probe_status,
             "probes_match": probes_match,
+            "rung": p_tag,
             "evaluation": probe_eval,
         },
         "symmetry": {
