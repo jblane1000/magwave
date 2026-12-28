@@ -572,11 +572,27 @@ def test_mapper_counts_on_this_tree():
     # contrast and open r3 symmetry question, the decision-rule arithmetic and
     # the closing force-gate disposition), so the pin moves 300/194/106 ->
     # 330/214/116 in the same commit.
+    # ADR 0019's round-17 section adds 27 constraints: 17 enforced (the 16
+    # stress-quadrature tests covering quadrature-list validation, commensurate
+    # sampling arithmetic, per-face integrator parity and summation, convergence
+    # boundary thresholds, face-group attribution, verdict/agreement/spread/field
+    # arithmetic, r0..r2 mesh pins and r3 rejection, SIF transform purity and
+    # example refusal, reproducibility pin evaluation, runner env-gate and
+    # validation order, wall-cap/solver-failure/zero-field ceilings, runner
+    # success VTU/sweep/pin outputs, record formatter, full/partial/empty
+    # analyser, CLI paths and unchanged shipped example bytes, plus the open
+    # force gate reference) and 10 prose-only (Stage 0 guards and quadrature
+    # lists, Stage 1 reproducibility pins and VTU hashes, uniform quadrature
+    # tables and ceilings, commensurate quadrature tables and ceilings,
+    # convergence arithmetic and face-group attribution, tentative nodal
+    # comparison, ceiling values vs 54.4 N and rung spread, field gate reading,
+    # single-solve re-sample cost and closing disposition), so the pin moves
+    # 330/214/116 -> 357/231/126 in the same commit.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 330
-    assert payload["enforced"] == 214
+    assert payload["constraints"] == 357
+    assert payload["enforced"] == 231
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 116
+    assert payload["prose_only"] == 126
     assert payload["dangling"] == []
