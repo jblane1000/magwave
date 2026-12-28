@@ -2182,6 +2182,287 @@ env -u PYTHONPATH .venv/bin/python tools/team20_coil_current.py analyse --record
 
 All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5 and the 40-iteration cap.
 
+## Round 15: convergence re-check under the divergence-free current: the ladder and the quadrature still do not converge, and the r3 solve loses symmetry
+
+Measured 2026-12-27 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5,
+40-iteration cap, with the round-14 divergence-free current model (merged closed coil body `coil`,
+CoilSolver, Desired Coil Current 3000 A, tree gauge, shipped 0.5 m Dirichlet outer wall) applied
+unchanged to the round-2 clearance ladder meshes and the round-3 face quadrature list. Records, logs
+and analysis are in `build/team20-round15/` (gitignored) and were produced by
+`tools/team20_current_ladder.py`. Geometry, `examples/team20-field-3000at.json`,
+`src/magwave/engines/elmer/force.py`, `deck.py` defaults, the mesher defaults and policy, the 4.5 %
+field gate, the 5 % force gate, the strict `xfail` and all round 2 to 14 recorded numbers are
+unchanged. ADR 0017 and ADR 0018 text is untouched; `docs/ROADMAP.md` is left to a later docs PR.
+
+### Stage 0: ladder composition and mesh identity
+
+The variant composes the round-14 merged-coil case with the round-2 ladder controls: r0 is the
+shipped mesh (pole element_size [0.003, 0.0025, 0.006] m, 1 clearance layer, no override); r1, r2
+and r3 set the pole x/y element size to 1.75, 1.1666666666666667 and 0.7777777777777778 mm with the
+z interval [0.025, 0.0266] overridden to 3, 5 and 7 layers. The composed meshes reproduce the round-2
+counts exactly: r0 68 850 hexes / 74 060 nodes; r1 99 640 / 106 272; r2 147 392 / 156 000; r3
+235 467 / 247 312. Axis line counts are 46/35/46, 54/41/48, 65/48/50 and 82/58/52; merged coil
+cells are 9 750 / 13 250 / 17 750 / 24 500; the cell size range is [0.0001, 0.145] m on every rung;
+actual clearance layers are 1 / 3 / 5 / 7; merged coil volume is 3.964464e-4 m^3 on every rung. The
+build refuses the shipped example path and its directory, and the solve is env-gated behind
+`MAGWAVE_TEAM20_SOLVE=1`.
+
+### Stage 1: face quadrature on the shipped B0 mesh with the corrected current
+
+One r0 solve (shipped B0 mesh, 8 nonlinear iterations, residual 8.364e-06, wall 185.7 s) reproduces
+the round-14 B0 record exactly: `Fz` (9,5) -82.626307 N and `pole_exact_bz` -1.768218 T with
+dFz 0.0 N and dBz 0.0 T, loop current 3000.000000 A and symmetry mean 6.837264e-04 T. The same solve
+evaluates the round-3 quadrature list. The old-current column is the round-3 record quoted
+unchanged, with the (65,33) row being the (33,17) setting's own refined pair.
+
+| samples | samples/face | old current Fz (N) | corrected Fz (N) | corrected - old (N) | successive rel change (%) | own quad rel delta (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| (9,5) | 45 | -77.221452 | -82.626307 | -5.404855 | n/a | 3.1044 |
+| (13,7) | 91 | -74.627113 | -79.858976 | -5.231863 | 3.4653 | 5.8828 |
+| (17,9) | 153 | -74.944612 | -80.138520 | -5.193908 | 0.3488 | 8.8756 |
+| (21,11) | 231 | -77.306649 | -82.637244 | -5.330596 | 3.0237 | 5.9679 |
+| (25,13) | 325 | -79.427163 | -84.850560 | -5.423397 | 2.6085 | 3.1068 |
+| (33,17) | 561 | -81.972014 | -87.944101 | -5.972087 | 3.5176 | 0.5322 |
+| (65,33) | 2145 | -82.627061 | -88.414661 | -5.787600 | 0.5322 | 6.5083 |
+
+The corrected sequence is non-monotone: -82.626307, -79.858976, -80.138520, -82.637244, -84.850560,
+-87.944101 and -88.414661 N. The successive relative change is abs(prev - next)/abs(next). The
+(33,17) to (65,33) change is 0.5322 % against the round-3 old-current 0.7928 %, below the 1 % settle
+threshold, but the sequence fails the monotone arm of the pre-declared rule, so quadrature settled
+is false. The (33,17) and (65,33) values are -87.944101 N and -88.414661 N, further from 54.4 N than
+the (9,5) value.
+
+### Stage 2: clearance ladder with the corrected current
+
+r0 is the round-14 B0 record, reproduced exactly by the Stage 1 solve above; r1, r2 and r3 were
+solved on the pinned image with the merged-coil CoilSolver current, tree gauge, Dirichlet outer
+wall, 3000 AT, tolerance 1e-5 and cap 40. All four rungs converged (iterations 8 / 10 / 10 / 9,
+residuals 8.364e-06 / 1.423e-06 / 3.688e-06 / 1.665e-06, wall 185.7 / 495.8 / 866.0 / 1609.6 s,
+total 3157.2 s). The loop current is 3000.000000 A on every rung and the mid-arm cuts are top
++3000.000 A, bottom -3000.000 A, right -3000.000 A and left +3000.000 A on every rung.
+
+| rung | side (mm) | gap layers | hexes | nodes | iters | residual | wall (s) | converged | pole_exact_bz (T) | pole 9x5 (T) | pole 17x9 (T) | yoke_mean_Bz (T) | P1 Bz (T) | P2 Bz (T) | Fz 9x5 (N) | Fz 17x9 (N) | Fz 33x17 (N) | nodal Fz (N) | U (J) | W' (J) | sym mean (T) | sym max (T) | m_x (A m^2) | loop current (A) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| r0 | shipped (3.0 x 2.5) | 1 | 68 850 | 74 060 | 8 | 8.364e-06 | 185.7 | True | -1.768218 | -1.768216 | -1.768388 | +0.397404 | -0.863581 | -0.514732 | -82.626307 | -80.138520 | -87.944101 | -97.352400 | 0.475745 | 1.146884 | 6.837264e-04 | 8.555051e-02 | +0.002564 | 3000.000000 |
+| r1 | 1.7500 | 3 | 99 640 | 106 272 | 10 | 1.423e-06 | 495.8 | True | -1.836525 | -1.883352 | -1.865827 | +0.422749 | -0.882195 | -0.532957 | -69.995898 | -65.267695 | -85.619932 | -97.094970 | 0.474207 | 1.150950 | 6.801549e-04 | 9.891202e-02 | +0.003331 | 3000.000000 |
+| r2 | 1.1667 | 5 | 147 392 | 156 000 | 10 | 3.688e-06 | 866.0 | True | -1.875751 | -2.054806 | -1.876142 | +0.424163 | -0.877510 | -0.551002 | -84.606235 | -90.969413 | -93.328266 | -97.023190 | 0.473362 | 1.152678 | 1.865297e-03 | 3.691856e-01 | -0.001396 | 3000.000000 |
+| r3 | 0.7778 | 7 | 235 467 | 247 312 | 9 | 1.665e-06 | 1609.6 | True | -1.761769 | -1.871735 | -1.817433 | +0.529999 | -0.696223 | -0.574086 | -68.785611 | -75.322603 | -76.205932 | -78.540180 | 0.520613 | 0.961653 | 5.450271e-02 | 2.755609e+00 | -3.705779 | 3000.000000 |
+
+Maxwell `pole_force_box` per-face contributions at (9,5), (17,9) and (33,17) for each rung (newtons):
+
+| face | r0 9x5 | r0 17x9 | r0 33x17 | r1 9x5 | r1 17x9 | r1 33x17 | r2 9x5 | r2 17x9 | r2 33x17 | r3 9x5 | r3 17x9 | r3 33x17 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| z_min | -84.067825 | -80.493741 | -81.473523 | -85.303328 | -85.384567 | -85.420997 | -80.882977 | -83.629237 | -84.848154 | -64.368333 | -67.941470 | -67.661251 |
+| z_max | +0.432992 | +0.387476 | +0.419785 | +0.395348 | +0.404762 | +0.395845 | +0.389891 | +0.379752 | +0.381525 | +0.249045 | +0.252893 | +0.255617 |
+| x_min | +1.030027 | +1.176052 | -0.638386 | +3.129230 | +4.047250 | +0.237576 | -0.221102 | -0.598852 | -1.130963 | -0.388980 | -0.927533 | -0.888078 |
+| x_max | +1.030070 | +1.176143 | -0.638261 | +3.129435 | +4.046833 | +0.237469 | -0.221103 | -0.598853 | -1.130961 | -1.626231 | -2.189190 | -2.114434 |
+| y_min | -0.523899 | -1.190660 | -2.803776 | +4.311950 | +5.798461 | -0.552683 | -1.838456 | -3.264235 | -3.302145 | -1.396830 | -2.330897 | -2.966154 |
+| y_max | -0.527672 | -1.193790 | -2.809940 | +4.341467 | +5.819566 | -0.517143 | -1.832489 | -3.257988 | -3.297569 | -1.254282 | -2.186405 | -2.831632 |
+| total | -82.626307 | -80.138520 | -87.944101 | -69.995898 | -65.267695 | -85.619932 | -84.606235 | -90.969413 | -93.328266 | -68.785611 | -75.322603 | -76.205932 |
+
+Statement field probes P1 (0, 0, 0.02575) and P2 (0.0125, 0.005, 0.02575). The statement tabulates
+P1/P2 as magnitudes (0.84 T and 0.63 T) while the model's gap Bz is signed negative (flux runs from
+the upper pole to the lower plate), so the 5 % test is applied to abs(Bz) and the signed raw Bz is
+recorded alongside. Signed per-rung deviations below are abs(Bz) - measured.
+
+| rung | P1 Bz (T) | abs(P1) (T) | P1 abs dev (T) | P1 rel (%) | P2 Bz (T) | abs(P2) (T) | P2 abs dev (T) | P2 rel (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| r0 | -0.863581 | 0.863581 | +0.023581 | +2.8072 | -0.514732 | 0.514732 | -0.115268 | -18.2964 |
+| r1 | -0.882195 | 0.882195 | +0.042195 | +5.0232 | -0.532957 | 0.532957 | -0.097043 | -15.4036 |
+| r2 | -0.877510 | 0.877510 | +0.037510 | +4.4655 | -0.551002 | 0.551002 | -0.078998 | -12.5394 |
+| r3 | -0.696223 | 0.696223 | -0.143777 | -17.1163 | -0.574086 | 0.574086 | -0.055914 | -8.8753 |
+
+The measured yoke mean Bz of 0.36 T is exceeded on every rung: +0.397404, +0.422749, +0.424163 and
++0.529999 T (+10.39 %, +17.43 %, +17.82 % and +47.22 %).
+
+Coil current divergence diagnostics (cell-face-flux measure):
+
+| rung | max abs(div) (A/m^3) | div L1 (A) | div net (A) | max abs(div*V) (A) | face-jump L1 (A) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| r0 | 2.435722e+08 | 6409.050 | 3.375e-14 | 7.906 | 37727.111 |
+| r1 | 3.342320e+08 | 6860.806 | -4.974e-14 | 8.136 | 37857.520 |
+| r2 | 5.299904e+08 | 7410.549 | 7.522e-14 | 8.601 | 38000.824 |
+| r3 | 8.424044e+08 | 7873.305 | -1.521e-13 | 9.114 | 38177.060 |
+
+The loop-current check passes on every rung (3000.000000 A within 3000.0 +/- 1e-3 A) and the
+mid-arm cuts stay +3000 / -3000 / -3000 / +3000 A. The round-14 symmetry diagnostic, however, does
+not stay small on the refined rungs: the paired mean/max abs(Bx + Bx_mirrored) is 6.837264e-04 /
+8.555051e-02 T at r0, 6.801549e-04 / 9.891202e-02 T at r1, 1.865297e-03 / 3.691856e-01 T at r2 and
+5.450271e-02 / 2.755609e+00 T at r3, with m_x +0.002564, +0.003331, -0.001396 and -3.705779 A m^2.
+The r3 Elmer nodal force has an x component of +5.08184 N against at most 2e-4 N on r0 to r2. The
+round-14 symmetry restoration measured on the shipped B0 and B2 meshes therefore does not survive
+the r3 refinement. Hypothesis only, recorded here and not tested this round: on the refined
+non-uniform coil mesh the CoilSolver current distribution or the tree gauge's response to the
+residual cell-face-flux divergence (L1 6409 to 7873 A) breaks the mirror symmetry; no cause is
+claimed and no fix is attempted.
+
+### Decision-rule arithmetic and verdicts
+
+The rule was declared before the runs: force converges if the ladder is monotone or shows an
+observed order (convergence ratio > 0 with order >= 1) and the two finest rungs differ by <= 5 % of
+the finest value; field converges if the finest `pole_exact_bz` is within 4.5 % of -1.75 T and the
+rung spread about the finest is <= 5 %; quadrature is settled if (33,17) to (65,33) differ by <= 1 %
+and the sequence is monotone; the gap field matches if P1 and P2 are each within 5 % of 0.84 T and
+0.63 T, else the signed deviations are recorded.
+
+At (9,5) the ladder reads `F`(r1) = -69.995898 N, `F`(r2) = -84.606235 N and `F`(r3) = -68.785611 N.
+The successive differences are d12 = +14.610337 N and d23 = -15.820624 N, so the convergence ratio
+d12/d23 is -0.923499: it is not positive, the sequence is non-monotone, and there is no observed
+order and no Richardson limit. The two finest rungs differ by 15.820624 N, 22.9999 % of the finest
+value 68.785611 N, above the 5 % limit. The spread over the r1 to r3 mean 74.462582 N is
+15.820624 N, 21.2464 %. The finest value is -68.785611 N, 26.44 % above 54.4 N (r1 is +28.67 %, r2
+is +55.53 %). At (33,17) the same three rungs read -85.619932, -93.328266 and -76.205932 N, ratio
+-0.4502, two finest rungs 22.47 % apart, also non-monotone. Verdict: **still not converged**.
+
+`pole_exact_bz` reads -1.768218, -1.836525, -1.875751 and -1.761769 T on r0 to r3, distances from
+-1.75 T of 1.0410 %, 4.9443 %, 7.1858 % and 0.6725 % (signed errors -1.0410 %, -4.9443 %, -7.1858 %
+and -0.6725 %). The finest rung r3 is inside the 4.5 % field gate at 0.6725 %, but the rung spread
+about the finest is (max - min)/abs(finest) = 0.113982 / 1.761769 = 6.4697 %, above 5 %. Verdict:
+**field not converged** (the spread arm fails; the finest-rung agreement alone does not close it).
+
+The corrected quadrature moves from (33,17) -87.944101 N to (65,33) -88.414661 N, a 0.5322 %
+change, at or below the 1 % settle level, but the sequence is non-monotone. Verdict: **quadrature
+not settled**.
+
+At the finest rung r3 the gap probes read abs(P1) 0.696223 T (17.1163 % below 0.84 T, signed
+deviation -0.143777 T) and abs(P2) 0.574086 T (8.8753 % below 0.63 T, signed deviation -0.055914 T).
+Verdict: **gap field does not match** the measurement. P2 is low on every rung (-18.2964 %,
+-15.4036 %, -12.5394 % and -8.8753 %); P1 is within 5 % only on r0 (+2.8072 %) and r2 (+4.4655 %),
+5.0232 % high at r1 and 17.1163 % low at r3.
+
+### What this settles for the force gate
+
+Under the corrected divergence-free current neither the face quadrature nor the clearance ladder
+converges. The quadrature reaches 0.53 % on the (33,17)/(65,33) pair but non-monotonically; the
+ladder is non-monotone with convergence ratio -0.923499, the two finest rungs 23.00 % apart, and
+the finest force 68.785611 N, 26.44 % above 54.4 N; the pole field reaches 0.67 % from -1.75 T at
+r3 but the rung spread is 6.47 %, above the 5 % arm; the gap probes miss 0.63 T by 8.9 to 18.3 % on
+every rung; and the r3 solution loses the round-14 symmetry (mean 5.450271e-02 T, max 2.755609 T,
+m_x -3.705779 A m^2) while the mid-arm loop current stays 3000.000000 A on every rung. The 5 %
+force gate [51.68, 57.12] N and the strict `xfail` on `test_team20_force_gate_at_3000at` stay open
+and unchanged. No default change is made: `examples/team20-field-3000at.json`,
+`src/magwave/engines/elmer/force.py`, `deck.py`'s default output (`Fix Input Current Density =
+Logical false`, tree gauge, `AV {e} = 0`), the mesher defaults and policy, the device geometry, both
+gates, the strict `xfail`, the pinned image, ADR 0017, ADR 0018 and every round 2 to 14 recorded
+number are unchanged; the hypothesis lives only here, and ROADMAP is left to a later docs PR.
+
+- **The ladder variant composes the round-14 merged-coil case with the round-2 ladder controls and
+  pins the mesh identity of every rung.** r0 is the shipped mesh; r1/r2/r3 use pole x/y 1.75 /
+  1.1666666666666667 / 0.7777777777777778 mm and 3 / 5 / 7 clearance layers; the pinned meshes are
+  68 850 / 99 640 / 147 392 / 235 467 hexes, 74 060 / 106 272 / 156 000 / 247 312 nodes, axis line
+  counts 46/35/46, 54/41/48, 65/48/50 and 82/58/52, coil cells 9 750 / 13 250 / 17 750 / 24 500,
+  cell size range [0.0001, 0.145] m and clearance layers 1 / 3 / 5 / 7, with the probes preserved.
+  -- enforced-by: tests/test_team20_current_ladder.py::test_ladder_composition_and_mesh_identity_pins
+- **The variant builder and validator preserve the shipped device and refuse bad variants and the
+  shipped example path.** The merged coil is one region named `coil` with the four shipped boxes,
+  element_size [0.004, 0.004, 0.004] and zero current_density; diffs stay inside `assembly.regions`;
+  bad JSON, wrong coil count or volume, nonzero current density, containment failure and the example
+  path are refused.
+  -- enforced-by: tests/test_team20_current_ladder.py::test_variant_guards_and_refusals
+- **The ladder SIF transform is pure, reuses the round-14 CoilSolver transform and validates its
+  markers.** The transformed deck carries the CoilSolver block (Desired Coil Current 3000.0, Coil
+  Normal(3) 0 0 1, Normalize Coil Current False, Calculate Elemental Fields True), Equation 2 on
+  the coil body, Active Solvers(4) = 1 2 3 4, Use Elemental CoilCurrent True, Fix Input Current
+  Density Logical false, tree gauge markers and no Body Force; the shipped example bytes and deck
+  defaults stay unchanged.
+  -- enforced-by: tests/test_team20_current_ladder.py::test_deck_transform_purity_and_validation
+- **The quadrature lists and the successive-delta arithmetic are pinned.** The Stage 1 list is the
+  seven round-3 settings and the Stage 2 list is (9,5), (17,9) and (33,17); successive changes are
+  abs(prev - next)/abs(next); the old-current sequence is non-monotone and the (33,17) to (65,33)
+  delta is 0.7928 %; the settle threshold is inclusive at 1 %.
+  -- enforced-by: tests/test_team20_current_ladder.py::test_quadrature_list_and_successive_delta_arithmetic
+- **The convergence-ratio, Richardson and force-verdict thresholds are pinned at their exact
+  boundaries.** Monotone or ratio > 0 with order >= 1 and the two-finest relative difference <= 5 %
+  (inclusive); ratio 1 and ratio <= 1 invalid, zero difference undefined; the gap thickness ratio
+  r_h 1.4 and side ratio 1.5 Richardson arithmetic is checked by hand.
+  -- enforced-by: tests/test_team20_current_ladder.py::test_richardson_and_force_verdict_thresholds
+- **The field-verdict thresholds are pinned at their exact boundaries.** The finest
+  `pole_exact_bz` is within 4.5 % of -1.75 T and the rung spread about the finest is <= 5 %
+  (inclusive); a missing finest rung reports a missing-rung status.
+  -- enforced-by: tests/test_team20_current_ladder.py::test_field_verdict_thresholds
+- **The probe arithmetic compares abs(Bz) with the measured magnitudes at 5 % inclusive and records
+  the signed raw deviation.** P1 and P2 bands are 0.798 to 0.882 T and 0.5985 to 0.6615 T; missing
+  probes return None.
+  -- enforced-by: tests/test_team20_current_ladder.py::test_probe_arithmetic_and_gap_field_verdict
+- **The loop-current check passes within 3000.0 +/- 1e-3 A inclusive and the divergence diagnostics
+  are carried into the analysis.** 2742.9 A fails and is printed in the analysis.
+  -- enforced-by: tests/test_team20_current_ladder.py::test_loop_current_and_divergence_checks
+- **The record formatter prints every section and handles ceiling records as n/a.**
+  -- enforced-by: tests/test_team20_current_ladder.py::test_format_record_block_and_ceiling_record
+- **The analyser prints the quadrature comparison, ladder tables, per-face table, probe table,
+  loop-current and divergence checks and the pre-declared verdicts for full and partial records.**
+  -- enforced-by: tests/test_team20_current_ladder.py::test_analyse_output_full_and_partial
+- **The runner validates before the env gate, refuses to solve unless MAGWAVE_TEAM20_SOLVE=1, and
+  records Docker failure and timeout errors.**
+  -- enforced-by: tests/test_team20_current_ladder.py::test_env_gate_validation_order_and_docker_failures
+- **The CLI help paths, missing-argument exit codes and analyse error paths are pinned.**
+  -- enforced-by: tests/test_team20_current_ladder.py::test_cli_paths_and_errors
+- **The shipped example and deck defaults stay byte-identical after the tool runs.**
+  -- enforced-by: tests/test_team20_current_ladder.py::test_shipped_example_bytes_unchanged
+- **The force gate stays open and the strict xfail stays with it.**
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **Stage 0 reproduces the round-2 ladder mesh identity and refuses the example path.** r0 68 850 /
+  74 060, r1 99 640 / 106 272, r2 147 392 / 156 000 and r3 235 467 / 247 312 hexes/nodes, clearance
+  layers 1 / 3 / 5 / 7, coil cells 9 750 / 13 250 / 17 750 / 24 500, coil volume 3.964464e-4 m^3;
+  the build refuses the shipped example and its directory, and the run is env-gated.
+  -- prose-only: measured mesh-identity guard on the composed rungs; reported, not asserted in CI
+- **Stage 1 records the corrected-current quadrature table and the not-settled verdict.** Old
+  current -77.221452 / -74.627113 / -74.944612 / -77.306649 / -79.427163 / -81.972014 / -82.627061 N
+  against corrected -82.626307 / -79.858976 / -80.138520 / -82.637244 / -84.850560 / -87.944101 /
+  -88.414661 N; (33,17) to (65,33) 0.5322 % against 0.7928 % old; non-monotone, so not settled.
+  -- prose-only: measured single-solve quadrature sweep on the pinned image; reported, not asserted in CI
+- **Stage 2 records the corrected-current ladder table and the r0 reproduction.** r0 reproduces
+  round 14 exactly (Fz -82.626307 N, pole -1.768218 T, dFz 0, dBz 0); r1/r2/r3 read Fz(9,5)
+  -69.995898 / -84.606235 / -68.785611 N, pole -1.836525 / -1.875751 / -1.761769 T, nodal -97.094970
+  / -97.023190 / -78.540180 N, U 0.474207 / 0.473362 / 0.520613 J, W' 1.150950 / 1.152678 / 0.961653
+  J, all converged in 9 to 10 iterations; walls 495.8 / 866.0 / 1609.6 s, total 3157.2 s.
+  -- prose-only: measured TEAM 20 ladder solves on the pinned image; reported, not asserted in CI
+- **The gap-probe table and the mismatch verdict are recorded.** Model Bz is negative in the gap;
+  abs(P1)/abs(P2) read 0.863581 / 0.514732 T at r0, 0.882195 / 0.532957 T at r1, 0.877510 /
+  0.551002 T at r2 and 0.696223 / 0.574086 T at r3 against 0.84 / 0.63 T; P2 is low on every rung
+  and the finest rung is 17.1163 % and 8.8753 % low, so the gap field does not match.
+  -- prose-only: measured probe values from the ladder records; reported, not asserted in CI
+- **The loop-current pass and divergence diagnostics are recorded on every rung.** Loop current
+  3000.000000 A within 1e-3 A on r0 to r3; div L1 6409.050 / 6860.806 / 7410.549 / 7873.305 A,
+  max abs(div) 2.435722e+08 / 3.342320e+08 / 5.299904e+08 / 8.424044e+08 A/m^3, net flux 3.375e-14 /
+  -4.974e-14 / 7.522e-14 / -1.521e-13 A and face-jump L1 37727.111 / 37857.520 / 38000.824 /
+  38177.060 A.
+  -- prose-only: measured current diagnostics on the pinned image; reported, not asserted in CI
+- **The symmetry diagnostics and the r3 symmetry breakdown are recorded.** Paired mean/max abs(Bx +
+  Bx_mirrored) 6.837264e-04 / 8.555051e-02 T (r0), 6.801549e-04 / 9.891202e-02 T (r1),
+  1.865297e-03 / 3.691856e-01 T (r2) and 5.450271e-02 / 2.755609e+00 T (r3); m_x +0.002564,
+  +0.003331, -0.001396 and -3.705779 A m^2; r3 nodal x force +5.08184 N against at most 2e-4 N on
+  r0 to r2. The hypothesis is recorded only here.
+  -- prose-only: measured symmetry diagnostic from the ladder records; reported, not asserted in CI
+- **The ratio, Richardson and all four pre-declared verdicts are recorded as written.** d12
+  +14.610337 N, d23 -15.820624 N, ratio -0.923499, no observed order, two finest 22.9999 % apart,
+  spread 21.2464 % of the r1 to r3 mean, finest 68.785611 N (+26.44 % vs 54.4 N); pole finest
+  -1.761769 T (0.6725 %) but rung spread 6.4697 %; quadrature (33,17)/(65,33) 0.5322 % but
+  non-monotone; gap probes 17.1163 % and 8.8753 % low at r3. Verdicts: force still not converged,
+  field not converged, quadrature not settled, gap field does not match.
+  -- prose-only: measured decision-rule arithmetic from the round-15 records; reported, not asserted in CI
+- **The force gate stays unchanged and the closing disposition is recorded.** No default change, no
+  gate move, no re-baseline of rounds 2 to 14, ADR 0017 and ADR 0018 untouched, ROADMAP left to a
+  later docs PR, the hypothesis recorded only in this ADR.
+  -- prose-only: closing disposition of the round-15 measurement; reported, not asserted in CI
+
+Round-15 commands (each run from the repository root; the solves are env-gated):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py build --tag r0 --out build/team20-round15/team20-field-3000at-r0-coil.json
+env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py build --tag r1 --out build/team20-round15/team20-field-3000at-r1-coil.json
+env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py build --tag r2 --out build/team20-round15/team20-field-3000at-r2-coil.json
+env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py build --tag r3 --out build/team20-round15/team20-field-3000at-r3-coil.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py run --tag r0 --case build/team20-round15/team20-field-3000at-r0-coil.json --out build/team20-round15/records.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py run --tag r1 --case build/team20-round15/team20-field-3000at-r1-coil.json --out build/team20-round15/records.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py run --tag r2 --case build/team20-round15/team20-field-3000at-r2-coil.json --out build/team20-round15/records.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py run --tag r3 --case build/team20-round15/team20-field-3000at-r3-coil.json --out build/team20-round15/records.json
+env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py analyse --records build/team20-round15/records.json
+```
+
+All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5 and the 40-iteration cap.
+
 ## Consequences
 
 - Rounds 2 to 12 establish that the TEAM 20 force does not converge in this model family.
@@ -2229,12 +2510,26 @@ All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5 and the 40-it
   so the pre-declared verdict is A live contributor, not the common-mode cause; the pole field
   lands at -1.768218 T inside the field gate. The Jfix mechanism does not converge to 1e-5 in
   either gauge within the 40-iteration cap and is recorded as a solver ceiling.
+- Round 15 re-measured the round-2 clearance ladder and the round-3 face quadrature under the
+  round-14 divergence-free current. The quadrature sequence remains non-monotone (-82.626307,
+  -79.858976, -80.138520, -82.637244, -84.850560, -87.944101, -88.414661 N) though (33,17) to
+  (65,33) settles at 0.5322 %; the ladder is non-monotone with convergence ratio -0.923499, rungs
+  -69.995898 / -84.606235 / -68.785611 N, two finest rungs 23.00 % apart and the finest 68.785611 N,
+  26.44 % above 54.4 N; pole_exact_bz lands at -1.761769 T at r3 (0.67 % from -1.75 T) but the rung
+  spread is 6.47 % > 5 %; the gap probes miss the measured 0.63 T by 8.9 to 18.3 % on every rung;
+  loop current stays 3000.000000 A on every rung but the r3 solution loses the round-14 symmetry
+  (mean 5.450271e-02 T, max 2.755609 T, m_x -3.705779 A m^2), so the symmetry restoration does not
+  survive that refinement. Pre-declared verdicts: force still not converged, field not converged,
+  quadrature not settled, gap field does not match.
 - The force gate stays open and the strict `xfail` stays with it. The shipped geometry, both
   gates, the strict `xfail` and all recorded numbers are unchanged. Round 13 tested the asymptotic
   (dipole-matched) outer boundary and measured a Lagrange-gauge spread collapse confounded with the
   tree-to-Lagrange gauge change; round 14 made the coil current divergence-free, which restores
-  symmetry and removes the gauge sensitivity but lands the force at 82.626307 N (51.89 % above
-  54.4 N), so the force gate stays open. `src/magwave/engines/elmer/force.py`, the mesher default
-  path, the geometry and the 27 benchmarks are unchanged by this ADR; the round-11, round-12,
-  round-13 and round-14 tools and the round-2 mesher control are opt-in.
+  symmetry on the shipped and B2 meshes and removes the gauge sensitivity but lands the force at
+  82.626307 N (51.89 % above 54.4 N); round 15 re-measured the ladder and quadrature under that
+  corrected current and neither converges (finest ladder force 68.785611 N, 26.44 % above 54.4 N;
+  quadrature (33,17)/(65,33) 0.5322 % but non-monotone; field rung spread 6.47 %), so the force gate
+  stays open. `src/magwave/engines/elmer/force.py`, the mesher default path, the geometry and the
+  27 benchmarks are unchanged by this ADR; the round-11, round-12, round-13, round-14 and round-15
+  tools and the round-2 mesher control are opt-in.
 
