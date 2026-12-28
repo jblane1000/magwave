@@ -2760,6 +2760,353 @@ env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py analyse --record
 All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5, the 40-iteration cap and the
 5400 s per-rung wall cap.
 
+## Round 17: stress-surface quadrature in the Lagrange gauge: commensurate sampling settles the gap faces, side faces stay non-monotone, and the surface force misses the nodal force
+
+Measured 2026-12-27 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5,
+40-iteration cap and 5400 s per-rung wall cap, with one variant only: the round-16 Lagrange gauge
+(`Use Lagrange Gauge = Logical True`, `Use Piola Transform = Logical False`), the divergence-free
+merged-coil CoilSolver current (3000 A), the shipped 0.5 m Dirichlet outer wall and rungs r0, r1
+and r2 (r3 remains the round-16 MUMPS memory ceiling and is out of scope). Study outputs are in
+`build/team20-round17/` (gitignored) and were produced by `tools/team20_stress_quadrature.py`,
+covered by 16 unit tests in `tests/test_team20_stress_quadrature.py`. Geometry,
+`examples/team20-field-3000at.json`, `src/magwave/engines/elmer/force.py` (including its default
+surface, sampling and nodal-force definition), `deck.py` defaults, the mesher defaults and policy,
+the 4.5 % field gate, the 5 % force gate, the strict `xfail` on `test_team20_force_gate_at_3000at`,
+the pinned image, the stress box definition and all round 2 to 16 recorded numbers are unchanged.
+ADR 0017 and ADR 0018 text is untouched, `docs/ROADMAP.md` is left to a later docs PR, and the
+hypothesis recorded below lives only in this ADR.
+
+### Stage 0: mesh identity, Lagrange deck and quadrature lists
+
+The rung meshes reproduce the round-2 counts exactly: r0 has 68 850 hexes and 74 060 nodes (axis
+lines 46/35/46, coil cells 9 750, 1 clearance layer, pole `element_size` [0.003, 0.0025, 0.006] m);
+r1 has 99 640 hexes and 106 272 nodes (axis lines 54/41/48, coil cells 13 250, 3 clearance layers,
+pole x/y 1.75 mm with z [0.025, 0.0266] overridden to 3 layers); r2 has 147 392 hexes and 156 000
+nodes (axis lines 65/48/50, coil cells 17 750, 5 clearance layers, pole x/y 1.1667 mm with z
+[0.025, 0.0266] overridden to 5 layers). Every rung keeps cell size range [0.0001, 0.145] m and
+merged coil volume 3.964464e-4 m^3. The Lagrange SIF transform validation reuses round 16: tree
+False, Lagrange True, Piola False, CoilSolver block, Equation 2 on the coil body,
+`Active Solvers(4) = 1 2 3 4`, `Fix Input Current Density = Logical false`,
+`Use Elemental CoilCurrent = Logical True` and no Body Force. The build subcommand refuses
+`examples/` and the shipped example path, and the run subcommand is env-gated behind
+`MAGWAVE_TEAM20_SOLVE=1` (unset returns SKIP exit 3 without touching Docker).
+
+The uniform quadrature list spans nine settings: `(9,5)`, `(13,7)`, `(17,9)`, `(21,11)`, `(25,13)`,
+`(33,17)`, `(65,33)`, `(129,65)` and `(257,129)`, where every face receives the same `(nx, ny)`
+grid. The stress box (`pole_force_box`) has bounds x (-0.0145, 0.0145) m (29 mm), y (-0.007, 0.007)
+m (14 mm) and z (0.0258, 0.127) m (101.2 mm): the gap faces `z_min`/`z_max` span 29 x 14 mm, the x
+faces span y 14 x z 101.2 mm and the y faces span x 29 x z 101.2 mm. At uniform `(9,5)` the gap
+face spacing is 3.2222 x 2.8 mm while the side-face z spacing is 20.2400 mm. The commensurate
+sampling fixes that spacing mismatch by keeping `z_min`/`z_max` at `(nx, ny)`, keeping the gap-face
+spacing along each side face's shared axis and carrying it along z:
+`x_min`/`x_max = (ny, ceil(Lz * ny / Ly))` and `y_min`/`y_max = (nx, ceil(Lz * nx / Lx))`. The nine
+commensurate grids are: `(9,5)` z 9x5, x 5x37, y 9x32 (total 1 036 samples, max spacing 3.2222 mm);
+`(13,7)` z 13x7, x 7x51, y 13x46 (2 092, 2.2308 mm); `(17,9)` z 17x9, x 9x66, y 17x60 (3 534,
+1.7059 mm); `(21,11)` z 21x11, x 11x80, y 21x74 (5 330, 1.3810 mm); `(25,13)` z 25x13, x 13x94, y
+25x88 (7 494, 1.1600 mm); `(33,17)` z 33x17, x 17x123, y 33x116 (12 960, 0.8788 mm); `(65,33)` z
+65x33, x 33x239, y 65x227 (49 574, 0.4462 mm); `(129,65)` z 129x65, x 65x470, y 129x451 (194 228,
+0.2248 mm); `(257,129)` z 257x129, x 129x933, y 257x897 (768 078, 0.1128 mm).
+
+### Stage 1: reproducibility pin against round 16 and single-solve cost
+
+All three rungs reproduce the round-16 Lagrange records bit-for-bit; every pin delta reads
+`+0.000000e+00` and the overall pin status is PIN OK.
+
+| rung | quantity | measured | round-16 ref | delta | tol | status |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| r0 | maxwell_force_z (N) | -82.417779 | -82.417779 | +0.000000e+00 | 1.0e-03 | PIN OK |
+| r0 | pole_exact_bz (T) | -1.768113 | -1.768113 | +0.000000e+00 | 1.0e-05 | PIN OK |
+| r0 | magnetic_field_energy_j (J) | 0.475263 | 0.475263 | +0.000000e+00 | 1.0e-05 | PIN OK |
+| r0 | magnetic_coenergy_j (J) | 1.147218 | 1.147218 | +0.000000e+00 | 1.0e-05 | PIN OK |
+| r0 | m_x (A m^2) | +2.171488e-13 | +2.171488e-13 | +0.000000e+00 | 1.0e-09 | PIN OK |
+| r0 | symmetry_mean_abs_bx_plus_mirror_t (T) | 1.274903e-14 | 1.274903e-14 | +0.000000e+00 | 1.0e-09 | PIN OK |
+| r1 | maxwell_force_z (N) | -69.699652 | -69.699652 | +0.000000e+00 | 1.0e-03 | PIN OK |
+| r1 | pole_exact_bz (T) | -1.836463 | -1.836463 | +0.000000e+00 | 1.0e-05 | PIN OK |
+| r2 | maxwell_force_z (N) | -84.476245 | -84.476245 | +0.000000e+00 | 1.0e-03 | PIN OK |
+| r2 | pole_exact_bz (T) | -1.875709 | -1.875709 | +0.000000e+00 | 1.0e-05 | PIN OK |
+
+Exact per-rung solve records and saved VTU hashes:
+
+- r0: `Fz(9,5)` -82.41777916693293 N, `pole_exact_bz` -1.768113336133054 T, nodal -97.0865 N,
+  `U` 0.4752628 J, `W'` 1.147218 J, `m_x` +2.1714878159495576e-13 A m^2, symmetry mean
+  1.2749028437724169e-14 T (max 3.1061264671450317e-12 T), 7 iterations, residual 3.7833236e-06,
+  solve wall 575.3 s, loop current 3000.000000 A, VTU `build/team20-round17/r0.vtu` sha256
+  `4e3eccdb241ee2aae16b08ec4d567fc6692f43fd228fff731aa6d2d9d37f9b0b`.
+- r1: `Fz(9,5)` -69.6996524940518 N, `pole_exact_bz` -1.8364628751411953 T, nodal -96.85811 N,
+  `U` 0.4738086 J, `W'` 1.151828 J, `m_x` +3.168159365494333e-12 A m^2, symmetry mean
+  1.1143149103681705e-08 T (max 1.1339091017248393e-06 T), 6 iterations, residual 6.0777088e-06,
+  solve wall 746.9 s, loop current 3000.000000 A, VTU `build/team20-round17/r1.vtu` sha256
+  `fc23bbcc64a5aecb645fee88f3a1b7b3b8bb8dc848ad1fa06bf4333a9422aa81`.
+- r2: `Fz(9,5)` -84.47624513013582 N, `pole_exact_bz` -1.8757091020984236 T, nodal -96.84726 N,
+  `U` 0.4730304 J, `W'` 1.153057 J, `m_x` -2.9965151182847344e-12 A m^2, symmetry mean
+  6.0433196112317215e-09 T (max 5.820586148619356e-07 T), 7 iterations, residual 4.3411408e-06,
+  solve wall 1673.1 s, loop current 3000.000000 A, VTU `build/team20-round17/r2.vtu` sha256
+  `706d596e724eb5696525dc2a117baa64b685a2a37c6931f76b246755f8e4f13e`.
+
+Each rung runs one Elmer solve (total solve wall time 575.3 + 746.9 + 1673.1 = 2995.3 s). The tool
+keeps the VTU and re-samples all 9 uniform plus 9 commensurate settings from that single nodal
+field in 4.22 s (r0), 4.32 s (r1) and 4.27 s (r2), with no re-solve per quadrature setting.
+
+### Uniform face-grid quadrature per rung
+
+#### r0 (uniform)
+
+| gap | samples/face | total | Fz (N) | z_min | z_max | x_min | x_max | y_min | y_max | succ rel (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| (9,5) | 45 | 270 | -82.417779 | -83.846796 | +0.434817 | +1.026720 | +1.026720 | -0.529619 | -0.529619 | n/a |
+| (13,7) | 91 | 546 | -79.665990 | -80.360367 | +0.427375 | +0.906774 | +0.906774 | -0.773272 | -0.773272 | 3.4542% |
+| (17,9) | 153 | 918 | -79.954910 | -80.294986 | +0.388945 | +1.172093 | +1.172093 | -1.196527 | -1.196527 | 0.3614% |
+| (21,11) | 231 | 1386 | -82.443255 | -81.766801 | +0.434912 | +1.107431 | +1.107431 | -1.663115 | -1.663115 | 3.0183% |
+| (25,13) | 325 | 1950 | -84.656855 | -80.631561 | +0.407168 | +0.617669 | +0.617669 | -2.833900 | -2.833900 | 2.6148% |
+| (33,17) | 561 | 3366 | -87.703865 | -81.266511 | +0.421274 | -0.634373 | -0.634373 | -2.794941 | -2.794941 | 3.4742% |
+| (65,33) | 2145 | 12870 | -88.196777 | -80.982083 | +0.410326 | -0.135434 | -0.135434 | -3.677076 | -3.677076 | 0.5589% |
+| (129,65) | 8385 | 50310 | -82.826921 | -80.926802 | +0.408503 | +0.894809 | +0.894809 | -2.049120 | -2.049120 | 6.4832% |
+| (257,129) | 33153 | 198918 | -86.700470 | -80.943443 | +0.409033 | +0.022347 | +0.022347 | -3.105378 | -3.105378 | 4.4677% |
+
+r0 uniform summary: monotone False, finest-pair relative change 4.4677 %, converged False;
+two-finest gap change -0.016110 N, sides change -3.857439 N, largest face `y_max` (-1.056258 N).
+
+#### r1 (uniform)
+
+| gap | samples/face | total | Fz (N) | z_min | z_max | x_min | x_max | y_min | y_max | succ rel (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| (9,5) | 45 | 270 | -69.699652 | -85.120875 | +0.380953 | +3.119357 | +3.119357 | +4.400778 | +4.400778 | n/a |
+| (13,7) | 91 | 546 | -69.363467 | -84.588982 | +0.374836 | +2.990084 | +2.990084 | +4.435255 | +4.435255 | 0.4847% |
+| (17,9) | 153 | 918 | -64.938607 | -85.184421 | +0.395877 | +4.093418 | +4.093418 | +5.831550 | +5.831551 | 6.8139% |
+| (21,11) | 231 | 1386 | -63.810703 | -85.001791 | +0.370538 | +4.348367 | +4.348367 | +6.061909 | +6.061909 | 1.7676% |
+| (25,13) | 325 | 1950 | -66.801588 | -85.009552 | +0.384171 | +3.919981 | +3.919981 | +4.991915 | +4.991916 | 4.4773% |
+| (33,17) | 561 | 3366 | -85.027556 | -85.217522 | +0.386845 | +0.211316 | +0.211316 | -0.309755 | -0.309755 | 21.4354% |
+| (65,33) | 2145 | 12870 | -74.887634 | -85.052417 | +0.381204 | +2.395968 | +2.395968 | +2.495822 | +2.495822 | 13.5402% |
+| (129,65) | 8385 | 50310 | -78.441840 | -85.024325 | +0.380464 | +1.573315 | +1.573315 | +1.527695 | +1.527695 | 4.5310% |
+| (257,129) | 33153 | 198918 | -76.951690 | -85.032516 | +0.380594 | +1.921473 | +1.921473 | +1.928643 | +1.928643 | 1.9365% |
+
+r1 uniform summary: monotone False, finest-pair relative change 1.9365 %, converged False;
+two-finest gap change -0.008062 N, sides change +1.498212 N, largest face `y_max` (+0.400948 N).
+
+#### r2 (uniform)
+
+| gap | samples/face | total | Fz (N) | z_min | z_max | x_min | x_max | y_min | y_max | succ rel (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| (9,5) | 45 | 270 | -84.476245 | -80.724824 | +0.389032 | -0.219065 | -0.219065 | -1.851162 | -1.851162 | n/a |
+| (13,7) | 91 | 546 | -90.396431 | -85.648217 | +0.385931 | -0.346861 | -0.346861 | -2.220211 | -2.220211 | 6.5491% |
+| (17,9) | 153 | 918 | -90.821109 | -83.469223 | +0.377347 | -0.596222 | -0.596222 | -3.268395 | -3.268395 | 0.4676% |
+| (21,11) | 231 | 1386 | -94.455413 | -85.230013 | +0.383178 | -0.825052 | -0.825052 | -3.979237 | -3.979237 | 3.8476% |
+| (25,13) | 325 | 1950 | -96.774489 | -84.367198 | +0.374464 | -1.301007 | -1.301007 | -5.089870 | -5.089870 | 2.3964% |
+| (33,17) | 561 | 3366 | -93.203644 | -84.686031 | +0.379340 | -1.123832 | -1.123832 | -3.324644 | -3.324644 | 3.8312% |
+| (65,33) | 2145 | 12870 | -97.750049 | -84.479069 | +0.380645 | -1.554694 | -1.554694 | -5.271118 | -5.271118 | 4.6511% |
+| (129,65) | 8385 | 50310 | -94.010598 | -84.468380 | +0.380891 | -1.128044 | -1.128044 | -3.833511 | -3.833511 | 3.9777% |
+| (257,129) | 33153 | 198918 | -96.159826 | -84.455342 | +0.380698 | -1.398833 | -1.398833 | -4.643758 | -4.643758 | 2.2351% |
+
+r2 uniform summary: monotone False, finest-pair relative change 2.2351 %, converged False;
+two-finest gap change +0.012845 N, sides change -2.162072 N, largest face `y_max` (-0.810247 N).
+
+### Commensurate per-face sampling per rung
+
+#### r0 (commensurate)
+
+| gap | per-face counts | total | max spacing (mm) | Fz (N) | z_min | z_max | x_min | x_max | y_min | y_max | succ rel (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| (9,5) | z:9x5, x:5x37, y:9x32 | 1036 | 3.2222 | -91.062033 | -83.846796 | +0.434817 | -0.159540 | -0.159540 | -3.665487 | -3.665487 | n/a |
+| (13,7) | z:13x7, x:7x51, y:13x46 | 2092 | 2.2308 | -88.229774 | -80.360367 | +0.427375 | -0.392398 | -0.392398 | -3.755993 | -3.755993 | 3.2101% |
+| (17,9) | z:17x9, x:9x66, y:17x60 | 3534 | 1.7059 | -83.547382 | -80.294986 | +0.388945 | +0.845278 | +0.845278 | -2.665948 | -2.665948 | 5.6045% |
+| (21,11) | z:21x11, x:11x80, y:21x74 | 5330 | 1.3810 | -84.309199 | -81.766801 | +0.434912 | +0.623943 | +0.623943 | -2.112598 | -2.112598 | 0.9036% |
+| (25,13) | z:25x13, x:13x94, y:25x88 | 7494 | 1.1600 | -85.022767 | -80.631561 | +0.407168 | +0.322667 | +0.322667 | -2.721854 | -2.721854 | 0.8393% |
+| (33,17) | z:33x17, x:17x123, y:33x116 | 12960 | 0.8788 | -86.604505 | -81.266511 | +0.421274 | -0.071091 | -0.071091 | -2.808542 | -2.808542 | 1.8264% |
+| (65,33) | z:65x33, x:33x239, y:65x227 | 49574 | 0.4462 | -86.151870 | -80.982083 | +0.410326 | +0.030116 | +0.030116 | -2.820173 | -2.820173 | 0.5254% |
+| (129,65) | z:129x65, x:65x470, y:129x451 | 194228 | 0.2248 | -86.313210 | -80.926802 | +0.408503 | +0.003892 | +0.003892 | -2.901347 | -2.901347 | 0.1869% |
+| (257,129) | z:257x129, x:129x933, y:257x897 | 768078 | 0.1128 | -86.444954 | -80.943443 | +0.409033 | -0.002906 | -0.002906 | -2.952366 | -2.952366 | 0.1524% |
+
+r0 commensurate summary: monotone False, finest-pair relative change 0.1524 %, converged False;
+two-finest gap change -0.016110 N, sides change -0.115634 N, largest face `y_max` (-0.051019 N).
+
+#### r1 (commensurate)
+
+| gap | per-face counts | total | max spacing (mm) | Fz (N) | z_min | z_max | x_min | x_max | y_min | y_max | succ rel (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| (9,5) | z:9x5, x:5x37, y:9x32 | 1036 | 3.2222 | -74.820079 | -85.120875 | +0.380953 | +2.516899 | +2.516899 | +2.443022 | +2.443023 | n/a |
+| (13,7) | z:13x7, x:7x51, y:13x46 | 2092 | 2.2308 | -77.562376 | -84.588982 | +0.374836 | +1.549329 | +1.549329 | +1.776557 | +1.776557 | 3.5356% |
+| (17,9) | z:17x9, x:9x66, y:17x60 | 3534 | 1.7059 | -79.051007 | -85.184421 | +0.395877 | +1.551863 | +1.551863 | +1.316905 | +1.316905 | 1.8831% |
+| (21,11) | z:21x11, x:11x80, y:21x74 | 5330 | 1.3810 | -78.191874 | -85.001791 | +0.370538 | +2.154148 | +2.154148 | +1.065542 | +1.065541 | 1.0987% |
+| (25,13) | z:25x13, x:13x94, y:25x88 | 7494 | 1.1600 | -76.678210 | -85.009552 | +0.384171 | +1.928980 | +1.928980 | +2.044606 | +2.044606 | 1.9740% |
+| (33,17) | z:33x17, x:17x123, y:33x116 | 12960 | 0.8788 | -79.602948 | -85.217522 | +0.386845 | +1.332169 | +1.332169 | +1.281696 | +1.281696 | 3.6742% |
+| (65,33) | z:65x33, x:33x239, y:65x227 | 49574 | 0.4462 | -78.390964 | -85.052417 | +0.381204 | +1.786873 | +1.786873 | +1.353252 | +1.353252 | 1.5461% |
+| (129,65) | z:129x65, x:65x470, y:129x451 | 194228 | 0.2248 | -77.986396 | -85.024325 | +0.380464 | +1.646847 | +1.646847 | +1.681885 | +1.681885 | 0.5188% |
+| (257,129) | z:257x129, x:129x933, y:257x897 | 768078 | 0.1128 | -78.001821 | -85.032516 | +0.380594 | +1.658095 | +1.658095 | +1.666956 | +1.666956 | 0.0198% |
+
+r1 commensurate summary: monotone False, finest-pair relative change 0.0198 %, converged False;
+two-finest gap change -0.008062 N, sides change -0.007364 N, largest face `y_max` (-0.014930 N).
+
+#### r2 (commensurate)
+
+| gap | per-face counts | total | max spacing (mm) | Fz (N) | z_min | z_max | x_min | x_max | y_min | y_max | succ rel (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| (9,5) | z:9x5, x:5x37, y:9x32 | 1036 | 3.2222 | -94.138699 | -80.724824 | +0.389032 | -1.702329 | -1.702329 | -5.199125 | -5.199125 | n/a |
+| (13,7) | z:13x7, x:7x51, y:13x46 | 2092 | 2.2308 | -98.562457 | -85.648217 | +0.385931 | -1.500208 | -1.500208 | -5.149877 | -5.149877 | 4.4883% |
+| (17,9) | z:17x9, x:9x66, y:17x60 | 3534 | 1.7059 | -93.681519 | -83.469223 | +0.377347 | -1.143314 | -1.143314 | -4.151508 | -4.151508 | 5.2101% |
+| (21,11) | z:21x11, x:11x80, y:21x74 | 5330 | 1.3810 | -94.717800 | -85.230013 | +0.383178 | -1.341346 | -1.341346 | -3.594136 | -3.594136 | 1.0941% |
+| (25,13) | z:25x13, x:13x94, y:25x88 | 7494 | 1.1600 | -95.633965 | -84.367198 | +0.374464 | -1.343877 | -1.343877 | -4.476738 | -4.476738 | 0.9580% |
+| (33,17) | z:33x17, x:17x123, y:33x116 | 12960 | 0.8788 | -95.163340 | -84.686031 | +0.379340 | -1.279106 | -1.279106 | -4.149218 | -4.149218 | 0.4945% |
+| (65,33) | z:65x33, x:33x239, y:65x227 | 49574 | 0.4462 | -95.053139 | -84.479069 | +0.380645 | -1.326321 | -1.326321 | -4.151036 | -4.151036 | 0.1159% |
+| (129,65) | z:129x65, x:65x470, y:129x451 | 194228 | 0.2248 | -95.382008 | -84.468380 | +0.380891 | -1.300633 | -1.300633 | -4.346626 | -4.346626 | 0.3448% |
+| (257,129) | z:257x129, x:129x933, y:257x897 | 768078 | 0.1128 | -95.430923 | -84.455342 | +0.380698 | -1.305058 | -1.305058 | -4.373081 | -4.373081 | 0.0513% |
+
+r2 commensurate summary: monotone False, finest-pair relative change 0.0513 %, converged False;
+two-finest gap change +0.012845 N, sides change -0.061760 N, largest face `y_max` (-0.026455 N).
+
+### Convergence arithmetic and verdicts
+
+The pre-declared decision rule (`PREDECLARED_RULE_TEXT` in `tools/team20_stress_quadrature.py`):
+
+> Surface integral converged if the successive relative change between the two finest settings (and
+> between the finest commensurate setting and its next-finer pair) is <= 1 % and the sequence is
+> monotone; report the converged value Fc in N. Estimators agree if |Fc - F_nodal| / |F_nodal| <=
+> 1 %. If they do not, record the gap and which faces carry it (gap face vs sides). Report Fc
+> against 54.4 N at each rung and the rung-to-rung spread of Fc; the 5 % force gate [51.68, 57.12]
+> N and the strict xfail on test_team20_force_gate_at_3000at stay unchanged whatever the numbers
+> read (a pass inside the band is recorded, not applied); the field gate (-1.75 T, 4.5 %) is
+> unchanged. If the sweep shows the per-face sampling cannot converge within the list, say so and
+> record the ceiling - do not tune toward 54.4 N and do not narrow the box.
+
+Every rung is NOT CONVERGED because both the uniform and commensurate sequences are non-monotone,
+even though the commensurate finest-pair relative changes sit well below the 1 % threshold:
+
+- r0: NOT CONVERGED; uniform finest -86.700470 N (finest-pair 4.4677 %, monotone False),
+  commensurate finest -86.444954 N (finest-pair 0.1524 %, monotone False).
+- r1: NOT CONVERGED; uniform finest -76.951690 N (finest-pair 1.9365 %, monotone False),
+  commensurate finest -78.001821 N (finest-pair 0.0198 %, monotone False).
+- r2: NOT CONVERGED; uniform finest -96.159826 N (finest-pair 2.2351 %, monotone False),
+  commensurate finest -95.430923 N (finest-pair 0.0513 %, monotone False).
+
+Under the rule no converged `Fc` exists, so the ceiling values are the finest commensurate values
+(-86.444954, -78.001821 and -95.430923 N). Between `(129,65)` and `(257,129)` in commensurate mode:
+r0 moves by -0.131744 N total, with gap faces (`z_min + z_max`) changing -0.016110 N (0.0200 %) to
+-80.534409 N, sides changing -0.115634 N to -5.910545 N and the largest single face change on
+`y_max` at -0.051019 N; r1 moves by -0.015425 N total, with gap faces changing -0.008062 N
+(0.0095 %) to -84.651922 N, sides changing -0.007364 N to +6.650101 N and largest face `y_max` at
+-0.014930 N; r2 moves by -0.048915 N total, with gap faces changing +0.012845 N (0.0153 %) to
+-84.074644 N, sides changing -0.061760 N to -11.356278 N and largest face `y_max` at -0.026455 N.
+The gap faces are stable to <= 0.02 % on every rung while the remaining non-monotone motion sits on
+the side faces. Neither the 1 % nor the monotonicity threshold is relaxed, nothing is tuned toward
+54.4 N, and the box is not narrowed.
+
+### Nodal-force comparison, 54.4 N reference and field gate reading
+
+Per the rule, the nodal comparison below is tentative because no converged `Fc` exists:
+
+| rung | status | F_ref (N) | F_nodal (N) | gap (N) | gap (%) | agree (<=1%) | gap faces (N) | sides (N) | two-finest largest face |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| r0 | tentative (not converged) | -86.444954 | -97.086500 | +10.641546 | 10.9609% | n/a (not converged) | -80.534409 | -5.910545 | y_max (-0.051019 N) |
+| r1 | tentative (not converged) | -78.001821 | -96.858110 | +18.856289 | 19.4680% | n/a (not converged) | -84.651922 | +6.650101 | y_max (-0.014930 N) |
+| r2 | tentative (not converged) | -95.430923 | -96.847260 | +1.416337 | 1.4624% | n/a (not converged) | -84.074644 | -11.356278 | y_max (-0.026455 N) |
+
+Agreement is `n/a` under the rule because no rung converged; even the tentative finest commensurate
+values miss the 1 % agreement threshold against `F_nodal` (-97.086500, -96.858110 and -96.847260 N)
+on every rung, and only r2 comes close at 1.4624 %. At `(257,129)` commensurate, the gap faces
+total -80.534409, -84.651922 and -84.074644 N and the sides total -5.910545, +6.650101 and
+-11.356278 N: the gap faces dominate the force and the sides carry the quadrature drift.
+
+Against 54.4 N, `Fc` is `n/a` on every rung and the rung-to-rung spread of `Fc` is `n/a`. The
+recorded ceiling values stand 58.91 % (r0), 43.39 % (r1) and 75.42 % (r2) above 54.4 N, all outside
+the [51.68, 57.12] N gate band. The rung-to-rung spread of the ceiling values is 17.429102 N,
+20.12 % of the mean ceiling magnitude 86.625899 N (18.26 % of the r2 ceiling magnitude). The 5 %
+force gate [51.68, 57.12] N and the strict `xfail` on `test_team20_force_gate_at_3000at` stay
+unchanged whatever the numbers read.
+
+Field gate reading on the unchanged 4.5 % band [-1.82875, -1.67125] T around -1.75 T:
+
+| rung | pole_exact_bz (T) | vs -1.75 T abs rel (%) | in [-1.82875, -1.67125] T |
+| --- | ---: | ---: | --- |
+| r0 | -1.768113 | 1.0350% | True |
+| r1 | -1.836463 | 4.9407% | False |
+| r2 | -1.875709 | 7.1834% | False |
+
+### What this settles
+
+The closed-surface Maxwell integral on the round-16 Lagrange solutions does not settle to the
+roughly -97.0 N volume force. With commensurate sampling the finest-pair changes fall to 0.15 %
+(r0), 0.02 % (r1) and 0.05 % (r2) and the gap faces are stable to <= 0.02 %, which removes the
+tall-face sampling defect isolated in round 16. However, the sequence on the 101.2 mm side faces
+remains non-monotone, so the pre-declared rule records ceilings at -86.444954, -78.001821 and
+-95.430923 N rather than a converged `Fc`. Those ceiling values differ from the nodal force by
+10.96 %, 19.47 % and 1.46 % and span 17.429102 N across the ladder, so the surface and volume
+estimators do not agree and the surface value is not mesh-stable across r0 to r2. Hypothesis only,
+recorded solely in this ADR: the remaining non-monotone component on the side faces is consistent
+with the field concentrated in the bottom 10 to 20 mm of the 101.2 mm tall side faces, now sampled
+at the gap-face spacing, while the gap faces carry the bulk of the force and have converged. All
+round 2 to 16 numbers stay unchanged, the force gate stays open, the strict `xfail` stays unchanged,
+ADR 0017 and ADR 0018 stay untouched, and `docs/ROADMAP.md` is left to a later docs PR.
+
+- **Quadrature lists must be non-empty, strictly increasing in `(n0*n1, n0, n1)` order, duplicate-free and at least 3 per axis.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_quadrature_list_validation
+- **Commensurate sampling preserves `(nx, ny)` on the gap faces, computes `(ny, ceil(Lz*ny/Ly))` on `x_min`/`x_max` and `(nx, ceil(Lz*nx/Lx))` on `y_min`/`y_max`, and matches all nine hand-checked maps on `pole_force_box`.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_commensurate_sampling_arithmetic
+- **The per-face integrator matches `force.box_force` in uniform mode and sums its six face contributions to the reported `Fz` in both modes.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_per_face_integrator_parity_and_summation
+- **Convergence-rule thresholds are pinned at exact boundaries for monotonicity and the inclusive 1 % finest-pair limit.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_sweep_convergence_boundaries
+- **Two-finest face-group attribution splits changes into gap faces versus side faces and sums back to the total `Fz` delta.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_face_group_attribution_and_summation
+- **Verdict arithmetic pins estimator agreement (<= 1 % inclusive), 54.4 N deviation, the [51.68, 57.12] N gate band, rung-to-rung spread and the 4.5 % field gate.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_verdicts_agreement_measured_spread_and_field_gate
+- **Rung builders pin the exact round-2 mesh identity for r0, r1 and r2 and reject r3 as out of scope.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_mesh_identity_pins_r0_r1_r2_and_r3_rejected
+- **The Lagrange SIF transform stays pure, validates all round-16 gauge and CoilSolver markers, and refuses `examples/` and the shipped example path.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_sif_transform_purity_and_example_refusal
+- **Reproducibility pin evaluation checks every delta against the round-16 Lagrange reference tolerances and flags drift outside tolerance.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_reproducibility_pin_evaluation_and_drift
+- **The runner validates inputs before the `MAGWAVE_TEAM20_SOLVE=1` env gate and exits 3 without Docker when the env var is unset.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_runner_env_gate_and_validation_order
+- **Wall-cap timeouts, linear solver failures and zero-field exits are recorded as ceiling records rather than converged solves.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_runner_wall_cap_solver_failure_and_zero_field_ceilings
+- **A successful run saves the VTU with its sha256, writes both uniform and commensurate sweeps from that single nodal field and populates the reproducibility pin deltas.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_runner_success_writes_sweeps_vtu_and_pins
+- **The record formatter prints full and ceiling records cleanly with `n/a` for absent fields.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_format_record_block_full_and_ceiling
+- **The offline analyser handles full, partial and empty record lists and emits every required table and verdict section.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_analyse_output_full_partial_and_empty
+- **CLI help paths, argument errors, analyse failure paths and example-path refusals exit non-zero with clear stderr messages.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_cli_paths_and_errors
+- **The shipped example file bytes stay unchanged after the round-17 tool runs.**
+  -- enforced-by: tests/test_team20_stress_quadrature.py::test_shipped_example_bytes_unchanged
+- **The 5 % force gate stays open and the strict `xfail` on `test_team20_force_gate_at_3000at` stays untouched.**
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **Stage 0 reproduces the round-2 mesh counts and Lagrange deck markers for r0 to r2 and fixes the nine-setting uniform and commensurate quadrature lists.** r0 68 850 / 74 060, r1 99 640 / 106 272 and r2 147 392 / 156 000 hexes/nodes, clearance layers 1 / 3 / 5, coil volume 3.964464e-4 m^3, commensurate total samples 1 036 to 768 078 and max spacing 3.2222 down to 0.1128 mm against 20.2400 mm uniform side-face z spacing at `(9,5)`.
+  -- prose-only: measured Stage 0 guard output and quadrature schedule; reported, not asserted in CI
+- **Stage 1 reproduces the round-16 Lagrange records bit-for-bit on r0, r1 and r2 and pins the saved VTU hashes.** Every pin delta is `+0.000000e+00` (PIN OK); `r0.vtu`, `r1.vtu` and `r2.vtu` hashes are recorded in full alongside iterations, residuals, energies, moments and symmetry diagnostics.
+  -- prose-only: measured Stage 1 reproducibility run on the pinned image; reported, not asserted in CI
+- **The uniform quadrature tables are non-monotone on every rung and record ceilings rather than converged values.** Finest uniform `Fz` values are -86.700470 N (r0, finest-pair 4.4677 %), -76.951690 N (r1, 1.9365 %) and -96.159826 N (r2, 2.2351 %), all with `monotone=False` and `converged=False`.
+  -- prose-only: measured uniform quadrature sweeps from the saved VTU fields; reported, not asserted in CI
+- **The commensurate quadrature tables match gap-face spacing on the tall side faces but remain non-monotone on every rung.** Per-face grids reach z 257x129, x 129x933, y 257x897 (768 078 samples, 0.1128 mm max spacing) with finest `Fz` -86.444954 N (r0, 0.1524 %), -78.001821 N (r1, 0.0198 %) and -95.430923 N (r2, 0.0513 %), all `monotone=False` and `converged=False`.
+  -- prose-only: measured commensurate quadrature sweeps from the saved VTU fields; reported, not asserted in CI
+- **Convergence arithmetic records ceiling values on all three rungs and attributes the remaining drift to the side faces.** Two-finest commensurate gap-face moves are -0.016110 N (r0, 0.0200 %), -0.008062 N (r1, 0.0095 %) and +0.012845 N (r2, 0.0153 %) against side-face moves of -0.115634, -0.007364 and -0.061760 N, with `y_max` carrying the largest single-face change on every rung.
+  -- prose-only: measured convergence-rule and face-group attribution arithmetic; reported, not asserted in CI
+- **Tentative nodal comparisons show the surface ceiling values do not match the volume nodal force.** Against `F_nodal` (-97.086500, -96.858110 and -96.847260 N), the finest commensurate values leave gaps of +10.641546 N (10.9609 %), +18.856289 N (19.4680 %) and +1.416337 N (1.4624 %), with agreement `n/a` under the rule and all three tentative gaps exceeding 1 %.
+  -- prose-only: measured surface-versus-nodal comparison from the saved records; reported, not asserted in CI
+- **No converged `Fc` exists for the 54.4 N reference and the ceiling values sit 43.39 % to 75.42 % high with a 17.429102 N rung spread.** Ceiling values sit 58.91 % (r0), 43.39 % (r1) and 75.42 % (r2) above 54.4 N, outside [51.68, 57.12] N, and span 20.12 % of the mean ceiling magnitude (18.26 % of r2).
+  -- prose-only: measured comparison against 54.4 N and ladder spread; reported, not asserted in CI
+- **The unchanged 4.5 % field gate passes on r0 and fails on r1 and r2.** `pole_exact_bz` reads -1.768113 T (1.0350 %, inside [-1.82875, -1.67125] T) at r0, -1.836463 T (4.9407 %, outside) at r1 and -1.875709 T (7.1834 %, outside) at r2.
+  -- prose-only: measured field-gate readings on the three Lagrange rungs; reported, not asserted in CI
+- **Single-solve post-processing keeps the quadrature sweep cost to a few seconds per rung.** Each rung runs one nonlinear Elmer solve (575.3, 746.9 and 1673.1 s; 2995.3 s total) and re-samples all 18 quadrature settings from the saved VTU in 4.22, 4.32 and 4.27 s without re-solving.
+  -- prose-only: measured wall times for solves and VTU re-sampling; reported, not asserted in CI
+- **Closing disposition leaves all gates, defaults, earlier rounds and related documents unchanged and keeps the side-face hypothesis inside this ADR.** The 5 % force gate, strict `xfail`, 4.5 % field gate, `force.py`, `deck.py`, mesher policy, round 2 to 16 numbers, ADR 0017 and ADR 0018 remain untouched; `docs/ROADMAP.md` waits for a later docs PR; the side-face bottom-band concentration hypothesis lives only here.
+  -- prose-only: closing disposition of the round-17 measurement; reported, not asserted in CI
+
+Round-17 commands (each run from the repository root; the solves are env-gated):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_stress_quadrature.py build --tag r0 --out build/team20-round17/r0-case.json
+env -u PYTHONPATH .venv/bin/python tools/team20_stress_quadrature.py build --tag r1 --out build/team20-round17/r1-case.json
+env -u PYTHONPATH .venv/bin/python tools/team20_stress_quadrature.py build --tag r2 --out build/team20-round17/r2-case.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_stress_quadrature.py run --tag r0 --case build/team20-round17/r0-case.json --out build/team20-round17/records.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_stress_quadrature.py run --tag r1 --case build/team20-round17/r1-case.json --out build/team20-round17/records.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_stress_quadrature.py run --tag r2 --case build/team20-round17/r2-case.json --out build/team20-round17/records.json
+env -u PYTHONPATH .venv/bin/python tools/team20_stress_quadrature.py analyse --records build/team20-round17/records.json
+```
+
+All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5, the 40-iteration cap and the
+5400 s per-rung wall cap.
+
 ## Consequences
 
 - Rounds 2 to 12 establish that the TEAM 20 force does not converge in this model family.
