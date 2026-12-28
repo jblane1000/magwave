@@ -2463,6 +2463,303 @@ env -u PYTHONPATH .venv/bin/python tools/team20_current_ladder.py analyse --reco
 
 All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5 and the 40-iteration cap.
 
+## Round 16: the gauge test: the clearance ladder in the Lagrange gauge is also non-monotone on the completed rungs, symmetry holds to 1e-8 T, and the r3 solve hits a MUMPS memory ceiling
+
+Measured 2026-12-27 at 3000 AT on the pinned image
+(`sha256:c8c887f659d01b358e4a28bc550106e8d0ad16d0b2988fec96d207b9f44c3d17`), tolerance 1e-5,
+40-iteration cap and a per-rung wall cap of 5400 s, with one variant only: gauge = Lagrange,
+`Use Piola Transform = Logical False`, the round-14 merged-coil CoilSolver current (Desired Coil
+Current 3000 A), the shipped 0.5 m Dirichlet outer wall and the round-15 ladder meshes. Records,
+logs and analysis are in `build/team20-round16/` (gitignored) and were produced by
+`tools/team20_gauge_ladder.py`. Geometry, `examples/team20-field-3000at.json`,
+`src/magwave/engines/elmer/force.py`, `deck.py` defaults, the mesher defaults and policy, the 4.5 %
+field gate, the 5 % force gate, the strict `xfail`, the pinned image and all round 2 to 15 recorded
+numbers are unchanged. ADR 0017 and ADR 0018 text is untouched; `docs/ROADMAP.md` is left to a later
+docs PR.
+
+### Stage 0: ladder composition, mesh identity and the Lagrange deck
+
+The variant composes the round-14 merged-coil case with the round-2 ladder controls exactly as
+round 15 did: r0 is the shipped mesh (pole element_size [0.003, 0.0025, 0.006] m, 1 clearance
+layer, no override); r1, r2 and r3 set the pole x/y element size to 1.75, 1.1666666666666667 and
+0.7777777777777778 mm with the z interval [0.025, 0.0266] overridden to 3, 5 and 7 layers. The
+composed meshes reproduce the round-2 counts exactly: r0 68 850 hexes / 74 060 nodes; r1 99 640 /
+106 272; r2 147 392 / 156 000; r3 235 467 / 247 312. Axis line counts are 46/35/46, 54/41/48,
+65/48/50 and 82/58/52; merged coil cells are 9 750 / 13 250 / 17 750 / 24 500; the cell size range
+is [0.0001, 0.145] m on every rung; actual clearance layers are 1 / 3 / 5 / 7; merged coil volume is
+3.964464e-4 m^3 on every rung. The Lagrange deck transform calls the round-14 `coil_current_sif`
+with `gauge="lagrange"` and validates every marker before a solve: the CoilSolver block is present
+(Desired Coil Current 3000.0, Coil Normal(3) = 0 0 1, Normalize Coil Current False, Calculate
+Elemental Fields True, Use Elemental CoilCurrent True), `Equation = 2` sits on the coil body,
+`Equation 2` carries `Active Solvers(4) = 1 2 3 4`, `Fix Input Current Density = Logical false`,
+`Use Tree Gauge = Logical False`, `Use Lagrange Gauge = Logical True`, `Use Piola Transform =
+Logical False`, no tree-gauge marker remains, and the coil Body Force is removed. The build refuses
+the shipped example path and its directory, and the solve is env-gated behind
+`MAGWAVE_TEAM20_SOLVE=1`.
+
+### Stage 1: r0 in the Lagrange gauge: reproducibility pin and face quadrature
+
+One r0 solve (shipped B0 mesh, 7 nonlinear iterations, residual 3.783e-06, wall 611.7 s, loop
+current 3000.000000 A) reproduces the round-14 B0 Lagrange record exactly: `Fz` (9,5) -82.417779 N,
+`pole_exact_bz` -1.768113 T, U 0.475263 J, W' 1.147218 J, m_x +2.171488e-13 A m^2, symmetry mean
+1.274903e-14 T. All six pin deltas read 0.000000e+00 (tolerances 1e-3 N, 1e-5 T, 1e-5 J, 1e-5 J,
+1e-9 A m^2, 1e-9 T), so the pin status is PIN OK with no drift. The same solve evaluates the
+round-3 quadrature list; the tree column is the round-15 record on the same mesh, quoted unchanged.
+The (65,33) row is the explicit (65,33) setting, which equals the (33,17) setting's own refined
+pair.
+
+| samples | samples/face | tree round 15 Fz (N) | Lagrange Fz (N) | Lagrange - tree (N) | successive rel change (%) | own quad rel delta (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| (9,5) | 45 | -82.626307 | -82.417779 | +0.208528 | n/a | 3.0803 |
+| (13,7) | 91 | -79.858976 | -79.665990 | +0.192986 | 3.4542 | 5.8954 |
+| (17,9) | 153 | -80.138520 | -79.954910 | +0.183610 | 0.3614 | 8.8354 |
+| (21,11) | 231 | -82.637244 | -82.443255 | +0.193989 | 3.0183 | 5.9134 |
+| (25,13) | 325 | -84.850560 | -84.656855 | +0.193706 | 2.6148 | 3.0387 |
+| (33,17) | 561 | -87.944101 | -87.703865 | +0.240236 | 3.4742 | 0.5589 |
+| (65,33) | 2145 | -88.414661 | -88.196777 | +0.217885 | 0.5589 | 6.4832 |
+
+The Lagrange sequence is non-monotone: -82.417779, -79.665990, -79.954910, -82.443255, -84.656855,
+-87.703865 and -88.196777 N. The (33,17) to (65,33) change is 0.5589 % (round-15 tree 0.5322 %),
+below the 1 % settle level, but the monotone arm fails, so quadrature settled is false in the
+Lagrange gauge too. Each Lagrange setting sits 0.18 to 0.24 N from the tree value on the same mesh,
+including (9,5) at 0.2524 %.
+
+### Stage 2: clearance ladder in the Lagrange gauge
+
+r0 is the Stage 1 solve; r1 and r2 solved on the pinned image in the Lagrange gauge with the
+CoilSolver current at 3000 AT, Dirichlet outer wall, tolerance 1e-5 and cap 40 (6 and 7 iterations,
+residuals 6.078e-06 and 4.341e-06, walls 744.4 s and 1684.4 s). r3 did not produce a field. After
+53.15 s the WhitneyAVSolver direct MUMPS factorisation returned
+`** ERROR RETURN ** FROM DMUMPS INFO(1)=  -13` with `** INFO(2)=           -4211` and then
+`INFO(1) = -3` with `INFO(2) = 3`: the factorisation asked for about 4.2 GB more memory than the
+23.36 GiB host could supply. Elmer logged `ComputeChange: NS (ITER=1) (NRM,RELC): ( 0.0000000
+0.0000000 ) :: mgdyn`, wrote an all-zero field VTU (magnetic energy 4.2e-17 J, steel moment 0) and
+exited 0. The CoilSolver step itself completed normally on r3 (loop current 3000.000000 A, div L1
+7873.305 A, matching the round-15 tree r3 current diagnostics). The zero-field exit is recorded as
+a ceiling, not a converged solve: r3 `converged=False`, `ceiling_reason="linear_solver_failed:
+** ERROR RETURN ** FROM DMUMPS INFO(1)= -13 (INFO(2)= -4211)"`. No solver setting, tolerance, cap
+or mesh was weakened, and the ladder is analysed on the three rungs that completed (r0, r1, r2).
+The completed solves total 3040.5 s of wall time.
+
+| rung | side (mm) | gap layers | hexes | nodes | iters | residual | wall (s) | converged | pole_exact_bz (T) | pole 9x5 (T) | pole 17x9 (T) | yoke_mean_Bz (T) | P1 Bz (T) | P2 Bz (T) | Fz 9x5 (N) | Fz 17x9 (N) | Fz 33x17 (N) | Fz 65x33 (N) | nodal Fz (N) | U (J) | W' (J) | sym mean (T) | sym max (T) | m_x (A m^2) | loop current (A) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| r0 | shipped (3.0 x 2.5) | 1 | 68 850 | 74 060 | 7 | 3.783e-06 | 611.7 | True | -1.768113 | -1.768112 | -1.768283 | +0.397382 | -0.862302 | -0.513962 | -82.417779 | -79.954910 | -87.703865 | -88.196777 | -97.086500 | 0.475263 | 1.147218 | 1.275e-14 | 3.106e-12 | +2.171e-13 | 3000.000000 |
+| r1 | 1.7500 | 3 | 99 640 | 106 272 | 6 | 6.078e-06 | 744.4 | True | -1.836463 | -1.883288 | -1.865764 | +0.422735 | -0.880958 | -0.532169 | -69.699652 | -64.938607 | -85.027556 | -74.887634 | -96.858110 | 0.473809 | 1.151828 | 1.114e-08 | 1.134e-06 | +3.168e-12 | 3000.000000 |
+| r2 | 1.1667 | 5 | 147 392 | 156 000 | 7 | 4.341e-06 | 1684.4 | True | -1.875709 | -2.054761 | -1.876100 | +0.423521 | -0.876649 | -0.550450 | -84.476245 | -90.821109 | -93.203644 | -97.750049 | -96.847260 | 0.473030 | 1.153057 | 6.043e-09 | 5.821e-07 | -2.996e-12 | 3000.000000 |
+| r3 | 0.7778 | 7 | 235 467 | 247 312 | 1 | n/a | 53.2 | False | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+
+CEILING RUNG: r3 (`converged=False`, `ceiling_reason="linear_solver_failed: ** ERROR RETURN **
+FROM DMUMPS INFO(1)= -13 (INFO(2)= -4211)"`); every field value is None in the record.
+
+Maxwell `pole_force_box` per-face contributions at (9,5), (17,9), (33,17) and (65,33) for r0, r1
+and r2 (newtons):
+
+| face | r0 9x5 | r0 17x9 | r0 33x17 | r0 65x33 | r1 9x5 | r1 17x9 | r1 33x17 | r1 65x33 | r2 9x5 | r2 17x9 | r2 33x17 | r2 65x33 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| z_min | -83.846796 | -80.294986 | -81.266511 | -80.982083 | -85.120875 | -85.184421 | -85.217522 | -85.052417 | -80.724824 | -83.469223 | -84.686031 | -84.479069 |
+| z_max | +0.434817 | +0.388945 | +0.421274 | +0.410326 | +0.380953 | +0.395877 | +0.386845 | +0.381204 | +0.389032 | +0.377347 | +0.379340 | +0.380645 |
+| x_min | +1.026720 | +1.172093 | -0.634373 | -0.135434 | +3.119357 | +4.093418 | +0.211316 | +2.395968 | -0.219065 | -0.596222 | -1.123832 | -1.554694 |
+| x_max | +1.026720 | +1.172093 | -0.634373 | -0.135434 | +3.119357 | +4.093418 | +0.211316 | +2.395968 | -0.219065 | -0.596222 | -1.123832 | -1.554694 |
+| y_min | -0.529619 | -1.196527 | -2.794941 | -3.677076 | +4.400778 | +5.831550 | -0.309755 | +2.495822 | -1.851162 | -3.268395 | -3.324644 | -5.271118 |
+| y_max | -0.529619 | -1.196527 | -2.794941 | -3.677076 | +4.400778 | +5.831551 | -0.309755 | +2.495822 | -1.851162 | -3.268395 | -3.324644 | -5.271118 |
+| total | -82.417779 | -79.954910 | -87.703865 | -88.196777 | -69.699652 | -64.938607 | -85.027556 | -74.887634 | -84.476245 | -90.821109 | -93.203644 | -97.750049 |
+
+The paired faces x_min and x_max, and y_min and y_max, are equal to every printed digit on every
+completed rung, against the tree gauge's left-right difference (for example r0 (9,5) x_min
++1.030027 against x_max +1.030070 N). The Lagrange solution is mirror-symmetric in the stress
+surface sums as well as in the nodal field.
+
+Statement field probes P1 (0, 0, 0.02575) and P2 (0.0125, 0.005, 0.02575). The statement tabulates
+P1/P2 as magnitudes (0.84 T and 0.63 T) while the model's gap Bz is signed negative, so the 5 %
+test is applied to abs(Bz) and the signed raw Bz is recorded alongside. Signed deviations below are
+abs(Bz) - measured.
+
+| rung | P1 Bz (T) | abs(P1) (T) | P1 abs dev (T) | P1 rel (%) | P2 Bz (T) | abs(P2) (T) | P2 abs dev (T) | P2 rel (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| r0 | -0.862302 | 0.862302 | +0.022302 | +2.6550 | -0.513962 | 0.513962 | -0.116038 | -18.4187 |
+| r1 | -0.880958 | 0.880958 | +0.040958 | +4.8760 | -0.532169 | 0.532169 | -0.097831 | -15.5287 |
+| r2 | -0.876649 | 0.876649 | +0.036649 | +4.3629 | -0.550450 | 0.550450 | -0.079550 | -12.6270 |
+
+The measured yoke mean Bz of 0.36 T is exceeded on every completed rung: +0.397382, +0.422735 and
++0.423521 T (+10.38 %, +17.43 % and +17.64 %). Coil current divergence diagnostics (cell-face-flux
+measure), identical to the round-15 tree records on the same meshes because the CoilSolver current
+does not depend on the gauge:
+
+| rung | max abs(div) (A/m^3) | div L1 (A) | div net (A) | max abs(div*V) (A) | face-jump L1 (A) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| r0 | 2.435722e+08 | 6409.050 | 3.375e-14 | 7.906 | 37727.111 |
+| r1 | 3.342320e+08 | 6860.806 | -4.974e-14 | 8.136 | 37857.520 |
+| r2 | 5.299904e+08 | 7410.549 | 7.522e-14 | 8.601 | 38000.824 |
+
+The loop-current check passes on r0, r1 and r2 (3000.000000 A within 3000.0 +/- 1e-3 A) and the
+mid-arm cuts stay +3000 / -3000 / -3000 / +3000 A; r3 is skipped as a ceiling. Symmetry holds to
+machine precision on the completed rungs in the Lagrange gauge: paired mean/max abs(Bx +
+Bx_mirrored) is 1.274903e-14 / 3.106126e-12 T at r0, 1.114315e-08 / 1.133909e-06 T at r1 and
+6.043320e-09 / 5.820586e-07 T at r2, with m_x +2.171488e-13, +3.168159e-12 and -2.996515e-12 A m^2.
+The same meshes in the tree gauge read 6.837264e-04 T (r0), 6.801549e-04 T (r1), 1.865297e-03 T
+(r2) and 5.450271e-02 T (r3).
+
+### Tree-vs-Lagrange contrast per rung
+
+The round-14 r0 gap was 0.25 % in Fz and 0.006 % in pole field. On the completed rungs the gap does
+not grow with refinement: it stays below 0.5 % in Fz and below 0.01 % in pole field, and the
+largest force gap is at r1, not at the finest rung. r3 has no Lagrange measurement because of the
+solver ceiling.
+
+| rung | tree Fz (9,5) (N) | Lagrange Fz (9,5) (N) | L - T (N) | force_rel (%) | tree pole_exact_bz (T) | Lagrange pole_exact_bz (T) | L - T (T) | field_rel (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| r0 | -82.626307 | -82.417779 | +0.208528 | 0.2524 | -1.768218 | -1.768113 | +0.000104 | 0.0059 |
+| r1 | -69.995898 | -69.699652 | +0.296246 | 0.4232 | -1.836525 | -1.836463 | +0.000062 | 0.0034 |
+| r2 | -84.606235 | -84.476245 | +0.129990 | 0.1536 | -1.875751 | -1.875709 | +0.000042 | 0.0022 |
+| r3 | -68.785611 | n/a | n/a | n/a | -1.761769 | n/a | n/a | n/a |
+
+The r3 Lagrange gauge was not measured (CEILING: `linear_solver_failed`), so the r3 symmetry loss
+recorded in round 15 in the tree gauge (mean 5.450271e-02 T, max 2.755609 T, m_x -3.705779 A m^2)
+could not be tested in the Lagrange gauge. Whether that r3 symmetry break is gauge-specific or mesh
+specific remains open. Hypothesis only, recorded here and not tested this round: because the
+Lagrange gauge removes the tree-gauge DOF nullspace and honours the outer-wall constraint to machine
+precision, yet the completed r1/r2 ladder still swings by 17.5 %, the non-convergence on r0 to r2 is
+more consistent with the steel nonlinearity and the air-gap discretisation response than with the
+gauge; no cause is claimed and no fix is attempted.
+
+### Decision-rule arithmetic and verdicts
+
+The rule was declared before the runs: the tree gauge was the cause of the ladder non-convergence if
+the Lagrange ladder is monotone or shows an observed order (convergence ratio > 0, order >= 1) with
+the two finest rungs <= 5 % of the finest value apart (Richardson limit F_inf reported against
+54.4 N), the round-15 tree ladder being non-monotone (ratio -0.923499); the gauge is not the cause
+if the Lagrange ladder is also non-monotone (ratio <= 0) or the two finest rungs differ by more than
+5 %; and the ladder is analysed on the rungs that completed.
+
+At (9,5) the completed rungs read `F`(r0) = -82.417779 N, `F`(r1) = -69.699652 N and `F`(r2) =
+-84.476245 N: the ladder is non-monotone (rise from r0 to r1, fall from r1 to r2). The r1, r2 and
+r3 convergence ratio, the observed order and the Richardson limit are not computable because r3 is
+a solver ceiling. The two finest completed rungs, r1 and r2, differ by 14.776593 N, 17.4920 % of the
+finest completed value 84.476245 N, above the 5 % limit; the spread over the completed r1 to r2
+mean 77.087949 N is 14.776593 N, 19.1685 %. The finest completed value -84.476245 N is 55.29 %
+above 54.4 N (r0 +51.50 %, r1 +28.12 %). At (33,17) the completed rungs read -87.703865, -85.027556
+and -93.203644 N, also non-monotone, with r1 and r2 8.7723 % apart; at (65,33) they read -88.196777,
+-74.887634 and -97.750049 N, non-monotone, with r1 and r2 23.3886 % apart. Verdict: **the gauge is
+not the cause** of the clearance-ladder non-convergence on the completed rungs, by the second arm
+of the rule (non-monotone ladder and the two finest completed rungs more than 5 % apart), with r3
+recorded as a solver ceiling rather than a measurement.
+
+`pole_exact_bz` reads -1.768113, -1.836463 and -1.875709 T on r0 to r2, distances from -1.75 T of
+1.0350 %, 4.9407 % and 7.1834 %. The finest completed rung r2 is outside the 4.5 % field gate, and
+the rung spread about it is (max - min)/abs(finest) = 0.107596 / 1.875709 = 5.7363 %, above the
+5 % arm. Verdict: **field not converged** on the completed rungs; r3 not measured.
+
+At the finest completed rung r2 the gap probes read abs(P1) 0.876649 T (4.3629 % above 0.84 T,
+signed deviation +0.036649 T) and abs(P2) 0.550450 T (12.6270 % below 0.63 T, signed deviation
+-0.079550 T). Verdict: **gap field does not match** the measurement. P1 is inside 5 % on r0 to r2
+(+2.6550 %, +4.8760 %, +4.3629 %); P2 is low on every completed rung (-18.4187 %, -15.5287 %,
+-12.6270 %).
+
+Symmetry holds on every completed rung in the Lagrange gauge (mean <= 1.0e-3 T and abs(m_x) <=
+1.0 A m^2: 1.275e-14 T and +2.171e-13 A m^2 at r0, 1.114e-08 T and +3.168e-12 A m^2 at r1, 6.043e-09
+T and -2.997e-12 A m^2 at r2). The r3 symmetry loss is not measured in the Lagrange gauge because
+r3 is a solver ceiling, so this round does not attribute the round-15 r3 symmetry loss to the gauge
+or exclude the gauge.
+
+### What this settles for the force gate
+
+The gauge is not the cause of the clearance-ladder non-convergence on the rungs that completed. In
+the Lagrange gauge the ladder is non-monotone (r0 -82.417779 N, r1 -69.699652 N, r2 -84.476245 N),
+the two finest completed rungs are 17.49 % apart, and the force sits 28.1 % to 55.3 % above 54.4 N,
+the same picture as the tree gauge within 0.43 %. Switching the gauge restores mirror symmetry on
+r0 to r2 to 1.2e-08 T or better (against 6.8e-04 to 1.9e-03 T in the tree gauge) and moves the
+force by at most 0.42 %, consistent with round 14. It does not converge the ladder, does not move
+the force toward 54.4 N, does not bring the r2 pole field inside 4.5 % (7.18 %, spread 5.74 %), and
+does not fix P2 (-12.63 % at r2) or the yoke (+17.64 % at r2). The r3 rung could not be measured in
+the Lagrange gauge: the direct MUMPS factorisation of the 247 312-node Lagrange system exceeded the
+23.36 GiB host memory (DMUMPS INFO(1) = -13, INFO(2) = -4211), so the round-15 r3 symmetry loss
+remains unattributed and the r3 force in either gauge remains unmeasured by this round. The 5 %
+force gate [51.68, 57.12] N and the strict `xfail` on `test_team20_force_gate_at_3000at` stay open
+and unchanged. No default change is made: `examples/team20-field-3000at.json`,
+`src/magwave/engines/elmer/force.py`, `deck.py`'s default output (`Fix Input Current Density =
+Logical false`, tree gauge, `AV {e} = 0`), the mesher defaults and policy, the device geometry,
+both gates, the strict `xfail`, the pinned image, ADR 0017, ADR 0018 and every round 2 to 15
+recorded number are unchanged; the hypothesis lives only here, and ROADMAP is left to a later docs
+PR.
+
+- **The gauge ladder variant and validator reuse the round-15 ladder composition and pin every rung's mesh identity.** r0 68 850 / 74 060, r1 99 640 / 106 272, r2 147 392 / 156 000 and r3 235 467 / 247 312 hexes/nodes, axis counts 46/35/46, 54/41/48, 65/48/50 and 82/58/52, coil cells 9 750 / 13 250 / 17 750 / 24 500, cell size [0.0001, 0.145] m, clearance layers 1 / 3 / 5 / 7, coil volume 3.964464e-4 m^3.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_gauge_ladder_composition_and_mesh_identity_pins
+- **The variant guards preserve the shipped device and refuse bad variants and the shipped example path.** One merged `coil` region with the four shipped boxes, coil element_size [0.004]*3 and zero current_density; diffs stay inside `assembly.regions`; build and run refuse the example path and its directory.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_variant_guards_and_example_path_refusals
+- **The Lagrange SIF transform is pure, calls the round-14 transform and validates every gauge and CoilSolver marker.** Tree False, Lagrange True, Piola False, CoilSolver block, Equation 2 on the coil body, Active Solvers(4) = 1 2 3 4, Fix Input Current Density Logical false, Use Elemental CoilCurrent True, no Body Force; a tree-gauge deck, a Piola True deck and missing markers are rejected; the shipped example bytes and deck defaults stay unchanged.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_lagrange_deck_transform_purity_and_validation
+- **The quadrature lists, successive-delta arithmetic and tree-vs-Lagrange contrast arithmetic are pinned.** The Stage 1 list is the seven round-3 settings, the Stage 2 record list is (9,5), (17,9), (33,17) and (65,33); the round-15 tree (33,17) to (65,33) delta is 0.5322 %; the contrast computes force_rel and field_rel against the round-15 tree reference and detects a growing gap.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_quadrature_lists_deltas_and_contrast_arithmetic
+- **The convergence-ratio, Richardson and gauge-cause verdict thresholds are pinned at their exact boundaries.** Monotone or ratio > 0 with order >= 1 and the two finest rungs <= 5 % (inclusive) is the cause; non-monotone, ratio <= 0, ratio 1 invalid, F2 - F3 = 0 undefined, and above 5 % is not the cause; the gap thickness ratio r_h 1.4 and side ratio 1.5 Richardson arithmetic is checked by hand against 54.4 N.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_richardson_and_gauge_cause_verdict_thresholds
+- **The field and gap-probe verdict thresholds are pinned at their exact boundaries.** Finest pole field within 4.5 % of -1.75 T, rung spread about the finest <= 5 % inclusive, P1 and P2 magnitude bands 0.798 to 0.882 T and 0.5985 to 0.6615 T inclusive, missing probes None.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_field_and_probe_thresholds
+- **The symmetry verdict thresholds are pinned at their exact boundaries.** Mean <= 1.0e-3 T and abs(m_x) <= 1.0 A m^2 inclusive per rung; a lost r3 reports the symmetry loss is not the gauge; all-rung machine precision reports the tree r3 loss as gauge-specific.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_symmetry_verdict_thresholds
+- **The r0 reproducibility pin reports PIN OK within tolerance and DRIFT beyond it.** The six deltas against the round-14 B0 Lagrange record and their tolerances are evaluated without raising or tuning.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_reproducibility_pin_evaluation_and_drift
+- **The loop-current check passes within 3000.0 +/- 1e-3 A inclusive and the divergence diagnostics are carried into the analysis.** 3000.01 A and 2742.9 A fail.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_loop_current_and_divergence_checks
+- **The record formatter prints every section and handles ceiling records as n/a with the ceiling reason.** Missing fields never crash the formatter.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_format_record_block_and_ceiling_record
+- **The analyser prints the pin, quadrature, ladder, contrast, field, probe, loop-current and verdict sections for complete and partial records.** Missing rungs print explicit MISSING RUNG lines.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_analyse_output_full_and_partial
+- **The runner validates before the env gate, enforces the wall cap and records Docker failures.** Unset MAGWAVE_TEAM20_SOLVE returns 3 without Docker contact, invalid input returns 1 first, a subprocess timeout records a ceiling record and attempts container cleanup, and a non-ceiling failure returns 1.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_env_gate_validation_order_wall_cap_and_docker_failures
+- **The r0 run path records the six pin-delta fields and the Lagrange gauge markers in the record.** The pin deltas are None on r1 to r3 and populated on r0.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_run_rung_r0_records_pin_fields
+- **The CLI help paths, missing-argument exit codes and analyse error paths are pinned.** Missing file, bad JSON, empty list, wrong study and example-path builds exit non-zero with ERROR on stderr.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_cli_paths_and_errors
+- **The shipped example and deck defaults stay byte-identical after the tool runs.**
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_shipped_example_bytes_unchanged
+- **The solver-failure log parser extracts the DMUMPS error line with its INFO values and returns None on a clean log.**
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_solver_failure_from_log
+- **The zero-field detector flags an all-zero nodal B field and rejects non-finite input.**
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_is_null_field
+- **A solver failure on exit code 0 and an all-zero field solution are recorded as ceiling records, not converged solves.** Returncode is preserved, final residual is None, and the ceiling reason names the DMUMPS error or the zero field.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_run_rung_solver_failure_and_zero_field_ceilings
+- **The analyser treats a ceiling rung as not completed.** Ceiling rungs print CEILING RUNG and n/a, are excluded from numeric contrast, field, probe, symmetry and loop-current aggregates, the ratio/Richardson block reports the missing rung with its ceiling reason, and both the ceiling-r3 and all-completed verdict paths are pinned.
+  -- enforced-by: tests/test_team20_gauge_ladder.py::test_analyse_ceiling_r3_and_all_completed_paths
+- **The force gate stays open and the strict xfail stays with it.**
+  -- enforced-by: tests/test_elmer_team20.py::test_team20_force_gate_at_3000at
+- **Stage 0 reproduces the round-2 ladder mesh identity and the Lagrange deck markers and refuses the example path.** r0 to r3 hexes and nodes match the round-2 counts; the Lagrange deck carries the CoilSolver block, Equation 2, Active Solvers(4) = 1 2 3 4, Use Lagrange Gauge True, Use Piola Transform False and no Body Force; the build refuses examples/ and the solve is env-gated.
+  -- prose-only: measured mesh-identity and deck-marker guard on the Lagrange-gauge rungs; reported, not asserted in CI
+- **Stage 1 reproduces the round-14 B0 Lagrange record exactly.** Fz -82.41777916693293 N, pole_exact_bz -1.768113336133054 T, U 0.4752628 J, W' 1.147218 J, m_x +2.1714878159495576e-13 A m^2 and symmetry mean 1.2749028437724169e-14 T, all six pin deltas 0.0; 7 iterations, residual 3.783e-06, wall 611.7 s.
+  -- prose-only: measured r0 Lagrange solve on the pinned image; reported, not asserted in CI
+- **Stage 1 records the Lagrange face quadrature table and the not-settled verdict.** Lagrange -82.417779 / -79.665990 / -79.954910 / -82.443255 / -84.656855 / -87.703865 / -88.196777 N against round-15 tree -82.626307 / -79.858976 / -80.138520 / -82.637244 / -84.850560 / -87.944101 / -88.414661 N; (33,17) to (65,33) 0.5589 % against 0.5322 % tree; non-monotone, so not settled.
+  -- prose-only: measured single-solve quadrature sweep on the pinned image; reported, not asserted in CI
+- **Stage 2 records the Lagrange ladder r0 to r2 and the r3 MUMPS ceiling.** r1/r2 Fz(9,5) -69.699652 / -84.476245 N, pole -1.836463 / -1.875709 T, nodal -96.858110 / -96.847260 N, U 0.473809 / 0.473030 J, W' 1.151828 / 1.153057 J, walls 744.4 / 1684.4 s; r3 recorded as a ceiling with DMUMPS INFO(1) = -13, INFO(2) = -4211, INFO(1) = -3, INFO(2) = 3 and all fields None.
+  -- prose-only: measured TEAM 20 Lagrange ladder solves on the pinned image; reported, not asserted in CI
+- **The gap-probe table and the mismatch verdict are recorded.** abs(P1)/abs(P2) 0.862302 / 0.513962 T at r0, 0.880958 / 0.532169 T at r1 and 0.876649 / 0.550450 T at r2 against 0.84 / 0.63 T; P2 is low on every completed rung by 12.6 to 18.4 % and P1 is within 5 % on all three; the yoke mean Bz exceeds 0.36 T by 10.38 to 17.64 %.
+  -- prose-only: measured probe and yoke values from the ladder records; reported, not asserted in CI
+- **The loop-current pass and divergence diagnostics are recorded on every completed rung.** Loop current 3000.000000 A on r0 to r2; div L1 6409.050 / 6860.806 / 7410.549 A, max abs(div) 2.435722e+08 / 3.342320e+08 / 5.299904e+08 A/m^3, net flux 3.375e-14 / -4.974e-14 / 7.522e-14 A, face-jump L1 37727.111 / 37857.520 / 38000.824 A; r3 skipped as a ceiling.
+  -- prose-only: measured current diagnostics on the pinned image; reported, not asserted in CI
+- **The tree-vs-Lagrange contrast is recorded per rung and does not grow with refinement.** Gap 0.2524 % / 0.4232 % / 0.1536 % in Fz and 0.0059 % / 0.0034 % / 0.0022 % in pole field on r0 to r2; r3 has no Lagrange measurement.
+  -- prose-only: measured gap between the round-15 tree records and the round-16 Lagrange records; reported, not asserted in CI
+- **The symmetry contrast is recorded and the r3 symmetry question stays open.** Lagrange symmetry mean/max 1.274903e-14 / 3.106126e-12 T (r0), 1.114315e-08 / 1.133909e-06 T (r1) and 6.043320e-09 / 5.820586e-07 T (r2) with m_x +2.171488e-13, +3.168159e-12 and -2.996515e-12 A m^2; the round-15 tree r3 loss (mean 5.450271e-02 T, max 2.755609 T, m_x -3.705779 A m^2) is untested in the Lagrange gauge because r3 is a solver ceiling; the hypothesis is recorded only here.
+  -- prose-only: measured symmetry diagnostic from the ladder records; reported, not asserted in CI
+- **The ratio, spread and verdicts are recorded per the pre-declared rule.** Completed ladder at (9,5) -82.417779 / -69.699652 / -84.476245 N, non-monotone, ratio and Richardson not computable (r3 ceiling), two finest completed rungs 17.4920 % apart, spread 19.1685 % of the completed mean, finest 55.29 % above 54.4 N; verdict the gauge is not the cause on the completed rungs. Field not converged (r2 7.1834 %, spread 5.7363 %), probes do not match (P1 +4.3629 %, P2 -12.6270 %), symmetry holds on completed rungs.
+  -- prose-only: measured decision-rule arithmetic from the round-16 records; reported, not asserted in CI
+- **The force gate stays unchanged and the closing disposition is recorded.** No default change, no gate move, no re-baseline of rounds 2 to 15, ADR 0017 and ADR 0018 untouched, ROADMAP left to a later docs PR, the hypothesis recorded only in this ADR.
+  -- prose-only: closing disposition of the round-16 measurement; reported, not asserted in CI
+
+Round-16 commands (each run from the repository root; the solves are env-gated):
+
+```bash
+env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py build --tag r0 --out build/team20-round16/r0-case.json
+env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py build --tag r1 --out build/team20-round16/r1-case.json
+env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py build --tag r2 --out build/team20-round16/r2-case.json
+env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py build --tag r3 --out build/team20-round16/r3-case.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py run --tag r0 --case build/team20-round16/r0-case.json --out build/team20-round16/records.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py run --tag r1 --case build/team20-round16/r1-case.json --out build/team20-round16/records.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py run --tag r2 --case build/team20-round16/r2-case.json --out build/team20-round16/records.json
+MAGWAVE_TEAM20_SOLVE=1 env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py run --tag r3 --case build/team20-round16/r3-case.json --out build/team20-round16/records.json
+env -u PYTHONPATH .venv/bin/python tools/team20_gauge_ladder.py analyse --records build/team20-round16/records.json
+```
+
+All solves use the unchanged pinned image, 3000 AT, tolerance 1e-5, the 40-iteration cap and the
+5400 s per-rung wall cap.
+
 ## Consequences
 
 - Rounds 2 to 12 establish that the TEAM 20 force does not converge in this model family.
