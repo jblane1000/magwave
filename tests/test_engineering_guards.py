@@ -555,11 +555,28 @@ def test_mapper_counts_on_this_tree():
     # the symmetry diagnostics and r3 symmetry breakdown, the decision-rule
     # ratio/Richardson/verdicts and the open force-gate closing disposition),
     # so the pin moves 278/180/98 -> 300/194/106 in the same commit.
+    # ADR 0019's round-16 section adds 30 constraints: 20 enforced (the 19
+    # gauge-ladder tests covering the composition/mesh pins, variant guards and
+    # refusals, the pure Lagrange SIF transform and validation, the
+    # quadrature/contrast arithmetic, the ratio/Richardson/gauge-cause
+    # thresholds, the field/probe thresholds, the symmetry thresholds, the pin
+    # evaluation, loop current and divergence, the record formatter and ceilings,
+    # the full/partial analyser, the env gate/wall-cap runner guards, the r0 run
+    # pin fields, the CLI paths, the unchanged shipped example, the DMUMPS log
+    # parser, the zero-field detector, the run-time solver-failure and zero-field
+    # ceilings and the ceiling-rung analyser, plus the open force gate reference)
+    # and 10 prose-only (the Stage 0 mesh identity and Lagrange deck markers, the
+    # Stage 1 r0 reproduction, the Stage 1 quadrature table, the Stage 2 ladder
+    # and r3 MUMPS ceiling, the gap-probe and yoke table, the loop-current and
+    # divergence diagnostics, the tree-vs-Lagrange contrast, the symmetry
+    # contrast and open r3 symmetry question, the decision-rule arithmetic and
+    # the closing force-gate disposition), so the pin moves 300/194/106 ->
+    # 330/214/116 in the same commit.
     proc = _run([str(MAPPER), "--root", str(REPO), "--json"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["constraints"] == 300
-    assert payload["enforced"] == 194
+    assert payload["constraints"] == 330
+    assert payload["enforced"] == 214
     assert payload["untagged"] == 0
-    assert payload["prose_only"] == 106
+    assert payload["prose_only"] == 116
     assert payload["dangling"] == []
